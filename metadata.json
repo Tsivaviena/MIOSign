@@ -1,0 +1,6 @@
+{
+  "name": "MioSign Studio",
+  "description": "Atelier Linux de resignature Android ROM synchronisé avec Mio-Kitchen, gestion du cache ART/dex2oat et export de dépôt GitHub prêt à compiler en .deb hors ligne.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
