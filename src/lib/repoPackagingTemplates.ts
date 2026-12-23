@@ -276,6 +276,9 @@ description = "Resignature Android ROM durcie, synchronisée Mio-Kitchen et gest
 line-length = 110
 target-version = "py311"
 
+[tool.ruff.lint]
+ignore = ["E501"]
+
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
@@ -321,8 +324,15 @@ rom-resigner --help # Ligne de commande
 \`\`\`
 
 ## Compilation via GitHub Actions
-1. Pousse ce dépôt sur GitHub (\`git init && git add . && git commit -m "MioSign" && git tag v1.0.0 && git push --tags\`).
-2. Le workflow \`.github/workflows/build-deb.yml\` exécute \`ruff\`, \`bandit\`, \`pytest\`, télécharge automatiquement **Android Build-Tools 35.0.0** (\`apksigner.jar\` + \`zipalign\`) via \`packaging/scripts/fetch_tools.sh\`, génère le JRE minimal \`jlink\`, compile les binaires PyInstaller CLI/GUI et publie le \`.deb\` offline dans **GitHub Releases**.
+1. Pousse le **contenu** de ce dossier (y compris le dossier caché \`.github/workflows/build-deb.yml\` à la racine du dépôt) sur GitHub :
+   \`\`\`bash
+   git init && git branch -M main
+   git add -A && git commit -m "MioSign"
+   git remote add origin https://github.com/<TON_USER>/<TON_DEPOT>.git
+   git tag v1.0.0
+   git push -u origin main --tags
+   \`\`\`
+2. Le workflow \`.github/workflows/build-deb.yml\` exécute \`ruff\`, \`bandit\`, \`pytest\`, télécharge automatiquement **Android Build-Tools 35.0.0** (\`apksigner.jar\` + \`zipalign\`) via \`packaging/scripts/fetch_tools.sh\`, génère le JRE minimal \`jlink\`, compile les binaires PyInstaller CLI/GUI et publie le \`.deb\` offline dans **Actions → Artifacts** et **GitHub Releases**.
 3. Optionnel : pour re-signer aussi des \`.jar\` système déjà signés, dépose \`signapk.jar\` et \`lib/libconscrypt_openjdk_jni.so\` dans \`vendor_tools/\` avant le push.
 
 ## Nouveautés majeures du moteur intelligent

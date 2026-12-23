@@ -1,0 +1,130 @@
+name: Build Offline DEB Package
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Exporter le dépôt Linux MioSign depuis le générateur
+        run: |
+          npm install --no-audit --no-fund
+          npm run export:linux
+
+      - name: Vérifier le studio web (TypeScript + build Vite)
+        run: |
+          npm run lint
+          npm run build
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Installer dépendances de test & audit
+        working-directory: dist_linux
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pytest ruff bandit
+
+      - name: Lint & audit sécurité (zéro shell=True / bash -c)
+        working-directory: dist_linux
+        run: |
+          ruff check src tests
+          bandit -r src -ll
+
+      - name: Tests unitaires Python
+        working-directory: dist_linux
+        run: pytest -v
+
+  build-deb:
+    needs: test
+    runs-on: ubuntu-22.04
+    strategy:
+      matrix:
+        arch: [amd64]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Exporter le dépôt Linux MioSign depuis le générateur
+        run: |
+          npm install --no-audit --no-fund
+          npm run export:linux
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Installer nfpm & outils système de build
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends binutils patchelf unzip curl jq libxcb-cursor0
+          curl -fsSL https://github.com/goreleaser/nfpm/releases/download/v2.41.1/nfpm_2.41.1_Linux_x86_64.tar.gz \
+            | sudo tar -xz -C /usr/local/bin nfpm
+
+      - name: Générer le JRE minimal autonome (jlink ~45 Mo)
+        working-directory: dist_linux
+        run: bash packaging/scripts/build_jre_jlink.sh dist_stage/runtime/jre
+
+      - name: Récupérer les outils Android (Build-Tools 35.0.0 + vendor_tools/)
+        working-directory: dist_linux
+        run: bash packaging/scripts/fetch_tools.sh dist_stage/tools
+
+      - name: Compiler les binaires autonomes PyInstaller (CLI + GUI)
+        working-directory: dist_linux
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+          pyinstaller --noconfirm --onedir --paths . --name rom-resigner-gui --windowed src/ui/main_window.py
+          pyinstaller --noconfirm --onedir --paths . --name rom-resigner src/cli.py
+          ./dist/rom-resigner/rom-resigner --help
+          mkdir -p dist_stage/app
+          cp -r dist/rom-resigner-gui dist_stage/app/gui
+          cp -r dist/rom-resigner dist_stage/app/cli
+
+      - name: Construire le paquet .deb 100% offline
+        working-directory: dist_linux
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: bash packaging/scripts/build_offline_deb.sh "${VERSION#v}"
+
+      - name: Vérifier le paquet .deb et générer SHA-256
+        working-directory: dist_linux
+        run: |
+          ls -lh out/*.deb
+          dpkg-deb -I out/*.deb
+          (cd out && sha256sum *.deb > SHA256SUMS.txt)
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: miosign-offline-deb-${{ matrix.arch }}
+          path: dist_linux/out/*
+
+      - name: Publier GitHub Release (tags v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist_linux/out/*

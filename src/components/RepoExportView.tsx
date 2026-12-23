@@ -70,10 +70,15 @@ export function RepoExportView({ files, isExporting, onDownloadZip }: RepoExport
           <pre className="mt-2 font-mono text-slate-700 bg-slate-50 rounded-md p-2.5 overflow-x-auto">
 {`unzip miosign-rom-resigner-*.zip
 cd miosign-rom-resigner
-git init && git add .
-git commit -m "Initial MioSign"
-git tag v1.0.0 && git push --tags`}
+git init && git branch -M main
+git add -A && git commit -m "Initial MioSign"
+git remote add origin https://github.com/<USER>/<DEPOT>.git
+git tag v1.0.0
+git push -u origin main --tags`}
           </pre>
+          <p className="mt-2 text-[11px] text-slate-500">
+            Vérifie que <span className="font-mono">.github/workflows/build-deb.yml</span> est bien à la racine du dépôt GitHub (ne pas laisser le dossier parent).
+          </p>
         </div>
         <div>
           <p className="font-semibold text-slate-900">2. GitHub Actions compile le .deb</p>
