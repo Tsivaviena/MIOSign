@@ -27,7 +27,7 @@ jobs:
           pip install -r requirements.txt pytest ruff bandit
       - name: Lint & audit sécurité (zéro shell=True / bash -c)
         run: |
-          ruff check src tests
+          ruff check --output-format=concise src tests
           bandit -r src -ll
       - name: Tests unitaires
         run: pytest -v
@@ -277,6 +277,7 @@ line-length = 110
 target-version = "py311"
 
 [tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]
 ignore = ["E501"]
 
 [tool.pytest.ini_options]

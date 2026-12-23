@@ -43,7 +43,7 @@ jobs:
       - name: Lint & audit sécurité (zéro shell=True / bash -c)
         working-directory: dist_linux
         run: |
-          ruff check src tests
+          ruff check --output-format=concise src tests
           bandit -r src -ll
 
       - name: Tests unitaires Python

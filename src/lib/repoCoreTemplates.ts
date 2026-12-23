@@ -811,7 +811,7 @@ def parse_axml_bytes(data: bytes) -> ManifestInfo:
     strings: list[str] = []
 
     while offset + 8 <= end:
-        chunk_type, header_size, chunk_size = struct.unpack_from("<HHI", data, offset)
+        chunk_type, _header_size, chunk_size = struct.unpack_from("<HHI", data, offset)
         if chunk_size < 8 or offset + chunk_size > end:
             break
         if chunk_type == RES_STRING_POOL_TYPE:
@@ -2708,8 +2708,8 @@ def test_escape_special_chars_in_file_contexts() -> None:
 def test_parse_spaces_in_fs_config_and_file_contexts() -> None:
     fs = parse_fs_config("system/priv-app/My App/My App.apk 0 0 0644\\n")
     assert "system/priv-app/My App/My App.apk" in fs
-    ctx = parse_file_contexts("/system/priv-app/My App/My App\\.apk u:object_r:system_file:s0\\n")
-    assert ctx["/system/priv-app/My App/My App\\.apk"] == "u:object_r:system_file:s0"
+    ctx = parse_file_contexts("/system/priv-app/My App/My App\\\\.apk u:object_r:system_file:s0\\n")
+    assert ctx[r"/system/priv-app/My App/My App\\.apk"] == "u:object_r:system_file:s0"
 
 
 def test_sync_reads_real_fs_type_and_cleans_orphan_oat(tmp_path: Path) -> None:
@@ -2729,7 +2729,7 @@ def test_sync_reads_real_fs_type_and_cleans_orphan_oat(tmp_path: Path) -> None:
     (cfg / "system_file_contexts").write_text(
         "/ u:object_r:rootfs:s0\\n"
         "/system(/.*)? u:object_r:system_file:s0\\n"
-        "/system/priv-app/OldApp/oat/arm64/OldApp\\.odex u:object_r:system_file:s0\\n",
+        "/system/priv-app/OldApp/oat/arm64/OldApp\\\\.odex u:object_r:system_file:s0\\n",
         encoding="utf-8",
     )
 
