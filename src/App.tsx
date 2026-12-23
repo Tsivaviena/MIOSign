@@ -2,51 +2,40 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   Cpu,
   Download,
-  FolderSync,
-  GitBranch,
+  Home,
   KeyRound,
-  LayoutDashboard,
   Menu,
-  Play,
+  ShieldCheck,
   X,
 } from 'lucide-react';
-import { ArtCacheView } from './components/ArtCacheView';
-import { MioKitchenView } from './components/MioKitchenView';
-import { OverviewView } from './components/OverviewView';
-import { PipelineView } from './components/PipelineView';
-import { RepoExportView } from './components/RepoExportView';
-import { SigningView } from './components/SigningView';
-import { evaluateArtPlan, getAndroidLabel, scanProjectArtElements } from './lib/artCache';
+import { ArtView } from './components/ArtView';
+import { HomeView, type ScannedFolderSummary } from './components/HomeView';
+import { KeyMakerView } from './components/KeyMakerView';
+import { SignerView, type SignerKeyChoice } from './components/SignerView';
+import { scanProjectArtElements } from './lib/artCache';
 import {
   applyAllBootloopAutoFixes,
   applyBootloopAutoFix,
   auditBootloopRisks,
   type BootloopCheck,
 } from './lib/bootloopGuard';
+import type { KeyBundle } from './lib/keyBundle';
 import { synchronizeMioPartition } from './lib/mioSync';
 import { executeResignPipeline, type PipelineRunResult } from './lib/pipelineRunner';
-import { downloadRepositoryZip, generateRepositoryFiles } from './lib/repoGenerator';
+import { downloadRepositoryZip } from './lib/repoGenerator';
 import { DEFAULT_WORKSPACE } from './lib/sampleProject';
 import { buildTrustGraph } from './lib/trustGraph';
-import type {
-  ArtConfig,
-  HybridMixConfig,
-  KeystoreConfig,
-  PartitionName,
-  WorkspaceState,
-} from './types/workspace';
+import type { ArtMode, KeystoreConfig, WorkspaceState } from './types/workspace';
 
-type NavTab = 'overview' | 'pipeline' | 'mio' | 'art' | 'signing' | 'repo';
+type NavTab = 'home' | 'keymaker' | 'signer' | 'art';
 
 const STORAGE_KEY = 'miosign_studio_state_v1';
 
-const NAV_ITEMS: { id: NavTab; label: string; icon: typeof LayoutDashboard }[] = [
-  { id: 'overview', label: 'Vue d’ensemble', icon: LayoutDashboard },
-  { id: 'pipeline', label: 'Exécution', icon: Play },
-  { id: 'mio', label: 'Sync Mio-Kitchen', icon: FolderSync },
+const NAV_ITEMS: { id: NavTab; label: string; icon: typeof Home }[] = [
+  { id: 'home', label: 'Accueil', icon: Home },
+  { id: 'keymaker', label: 'Key Maker', icon: KeyRound },
+  { id: 'signer', label: 'Signer', icon: ShieldCheck },
   { id: 'art', label: 'Cache ART', icon: Cpu },
-  { id: 'signing', label: 'Clés & paquets', icon: KeyRound },
-  { id: 'repo', label: 'Dépôt GitHub', icon: GitBranch },
 ];
 
 function loadInitialWorkspace(): WorkspaceState {
@@ -63,8 +52,7 @@ function loadInitialWorkspace(): WorkspaceState {
       art: {
         ...DEFAULT_WORKSPACE.art,
         ...parsed.art,
-        discoveredItems:
-          parsed.art.discoveredItems ?? DEFAULT_WORKSPACE.art.discoveredItems,
+        discoveredItems: parsed.art.discoveredItems ?? DEFAULT_WORKSPACE.art.discoveredItems,
       },
       keystore: {
         ...DEFAULT_WORKSPACE.keystore,
@@ -86,11 +74,21 @@ function loadInitialWorkspace(): WorkspaceState {
 
 export default function App() {
   const [workspace, setWorkspace] = useState<WorkspaceState>(loadInitialWorkspace);
-  const [activeTab, setActiveTab] = useState<NavTab>('overview');
+  const [activeTab, setActiveTab] = useState<NavTab>('home');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
   const [isRunning, setIsRunning] = useState(false);
+  const [verifiedAt, setVerifiedAt] = useState<string | null>(null);
+  const [folderScan, setFolderScan] = useState<ScannedFolderSummary | null>(null);
+  const [activeBundle, setActiveBundle] = useState<KeyBundle | null>(null);
+  const [keyChoice, setKeyChoice] = useState<SignerKeyChoice>('import_key');
+  const [artProjectPath, setArtProjectPath] = useState<string>(
+    () =>
+      workspace.keystore.mirrorOutputPath.trim() ||
+      `${workspace.mioProjectPath}_miosign`,
+  );
   const [lastRun, setLastRun] = useState<PipelineRunResult | null>(null);
+  const [lastArtLog, setLastArtLog] = useState<string[]>([]);
   const [notice, setNotice] = useState<{ tone: 'info' | 'success' | 'error'; text: string } | null>(null);
 
   useEffect(() => {
@@ -103,7 +101,7 @@ export default function App() {
 
   const showNotice = (text: string, tone: 'info' | 'success' | 'error' = 'info') => {
     setNotice({ tone, text });
-    setTimeout(() => {
+    window.setTimeout(() => {
       setNotice((prev) => (prev?.text === text ? null : prev));
     }, 4500);
   };
@@ -123,44 +121,12 @@ export default function App() {
   );
 
   const bootloopAudit = useMemo(() => auditBootloopRisks(workspace), [workspace]);
-
   const trustGraph = useMemo(() => buildTrustGraph(workspace), [workspace]);
 
-  const artPlan = useMemo(
-    () => evaluateArtPlan(workspace.art, workspace.packages),
-    [workspace.art, workspace.packages],
+  const oatFilesCount = useMemo(
+    () => workspace.packages.reduce((acc, pkg) => acc + pkg.oatFiles.length, 0),
+    [workspace.packages],
   );
-
-  const repoFiles = useMemo(() => generateRepositoryFiles(workspace), [workspace]);
-
-  const handleUpdatePartitionRaw = (
-    name: PartitionName,
-    field: 'fsConfigRaw' | 'fileContextsRaw',
-    value: string,
-  ) => {
-    setWorkspace((prev) => ({
-      ...prev,
-      partitions: prev.partitions.map((p) => (p.name === name ? { ...p, [field]: value } : p)),
-    }));
-  };
-
-  const handleApplySyncedConfig = (name: PartitionName) => {
-    const sync = syncResults.find((r) => r.partition === name);
-    if (!sync) return;
-    setWorkspace((prev) => ({
-      ...prev,
-      partitions: prev.partitions.map((p) =>
-        p.name === name
-          ? {
-              ...p,
-              fsConfigRaw: sync.syncedFsConfig,
-              fileContextsRaw: sync.syncedFileContexts,
-              estimatedSizeBytes: sync.newSizeBytes,
-            }
-          : p,
-      ),
-    }));
-  };
 
   const handleApplyAllSynced = () => {
     setWorkspace((prev) => ({
@@ -176,89 +142,42 @@ export default function App() {
         };
       }),
     }));
-    showNotice('Toutes les partitions Mio-Kitchen ont été synchronisées.', 'success');
+    showNotice('Partitions Mio-Kitchen synchronisées.', 'success');
   };
 
-  const handleApplyArt = () => {
-    setWorkspace((prev) => {
-      const nextPackages = prev.packages.map((p) => {
-        if (!p.selected || p.kind === 'apex' || p.kind === 'capex') return p;
-        if (prev.art.mode === 'purge_safe') {
-          return { ...p, oatFiles: [] };
-        }
-        if (prev.art.mode === 'rebuild_dex2oat' && p.oatFiles.length > 0) {
-          const dir = p.relativePath.substring(0, p.relativePath.lastIndexOf('/'));
-          const stem = p.relativePath.substring(p.relativePath.lastIndexOf('/') + 1).replace(/\.(apk|jar)$/i, '');
-          const oatBase = `${dir}/oat/${prev.art.instructionSet}/${stem}`;
-          const files = [`${oatBase}.odex`, `${oatBase}.vdex`];
-          if (prev.art.generateArtProfile) files.push(`${oatBase}.art`);
-          return { ...p, oatFiles: files };
-        }
-        return p;
-      });
-
-      const nextPartitions = prev.partitions.map((part) => {
-        const res = synchronizeMioPartition(
-          part,
-          prev.art.mode === 'purge_safe' ? prev.packages : nextPackages,
-          prev.macSigners,
-          prev.art.mode,
-          prev.art.instructionSet,
-        );
-        return {
-          ...part,
-          fsConfigRaw: res.syncedFsConfig,
-          fileContextsRaw: res.syncedFileContexts,
-          estimatedSizeBytes: res.newSizeBytes,
-        };
-      });
-
-      return { ...prev, packages: nextPackages, partitions: nextPartitions };
-    });
-
+  const handlePickFolder = (scan: ScannedFolderSummary) => {
+    setFolderScan(scan);
+    setVerifiedAt(null);
+    const nextPath = `/${scan.folderName}`;
+    setWorkspace((prev) => ({
+      ...prev,
+      projectName: scan.folderName,
+      mioProjectPath: nextPath,
+      keystore: {
+        ...prev.keystore,
+        mirrorOutputPath: `${nextPath}_miosign`,
+      },
+    }));
+    setArtProjectPath(`${nextPath}_miosign`);
     showNotice(
-      workspace.art.mode === 'purge_safe'
-        ? 'Fichiers oat/ obsolètes purgés et retirés de Mio-Kitchen.'
-        : 'Cache ART régénéré (planifié) et ré-indexé dans Mio-Kitchen.',
+      `Projet chargé : ${scan.folderName} (${scan.partitions.length} partition(s) détectée(s)).`,
       'success',
     );
   };
 
-  const handleChangeArt = (patch: Partial<ArtConfig>) => {
-    setWorkspace((prev) => {
-      const nextApi = patch.apiLevel ?? prev.apiLevel;
-      const nextArch = patch.instructionSet ?? prev.deviceArch;
-      const nextHostDir = patch.hostArtDir ?? prev.art.hostArtDir;
-      const discoveredItems =
-        patch.apiLevel !== undefined ||
-        patch.instructionSet !== undefined ||
-        patch.hostArtDir !== undefined
-          ? scanProjectArtElements(nextApi, nextArch, prev.packages, nextHostDir)
-          : prev.art.discoveredItems;
-      return {
-        ...prev,
-        apiLevel: nextApi,
-        androidVersion: getAndroidLabel(nextApi),
-        deviceArch: nextArch,
-        art: { ...prev.art, ...patch, discoveredItems },
-      };
-    });
+  const handleVerify = () => {
+    const now = new Date().toLocaleTimeString('fr-FR', { hour12: false });
+    setVerifiedAt(now);
+    showNotice(
+      `VERIFY terminé : ${trustGraph.clusters.length} groupe(s) de clés · ${bootloopAudit.blockerCount} conflit(s) bloquant(s).`,
+      bootloopAudit.blockerCount > 0 ? 'error' : 'success',
+    );
   };
 
-  const handleScanArt = () => {
-    setWorkspace((prev) => {
-      const discoveredItems = scanProjectArtElements(
-        prev.art.apiLevel,
-        prev.art.instructionSet,
-        prev.packages,
-        prev.art.hostArtDir,
-      );
-      return { ...prev, art: { ...prev.art, discoveredItems } };
-    });
-    showNotice(
-      `Scan ART terminé (${workspace.androidVersion} · API ${workspace.apiLevel}) : éléments mis à jour.`,
-      'success',
-    );
+  const handleBundleChange = (bundle: KeyBundle, message: string) => {
+    setActiveBundle(bundle);
+    setKeyChoice('import_key');
+    showNotice(message, 'success');
   };
 
   const handleChangeKeystore = (patch: Partial<KeystoreConfig>) => {
@@ -268,79 +187,11 @@ export default function App() {
     }));
   };
 
-  const handleChangeHybridMix = (patch: Partial<HybridMixConfig>) => {
+  const handleChangeArtMode = (mode: ArtMode) => {
     setWorkspace((prev) => ({
       ...prev,
-      hybridMix: { ...prev.hybridMix, ...patch },
+      art: { ...prev.art, mode },
     }));
-  };
-
-  const handleUpdateHybridPartition = (name: PartitionName, value: string) => {
-    setWorkspace((prev) => ({
-      ...prev,
-      hybridMix: {
-        ...prev.hybridMix,
-        partitionSources: {
-          ...prev.hybridMix.partitionSources,
-          [name]: value,
-        },
-      },
-    }));
-  };
-
-  const handleApplyHybridOutput = () => {
-    const outPath = workspace.hybridMix.outputProjectPath.trim();
-    if (!outPath) {
-      showNotice('Renseigne d’abord un dossier de sortie pour le projet hybride.', 'error');
-      return;
-    }
-    setWorkspace((prev) => ({
-      ...prev,
-      mioProjectPath: outPath,
-      keystore: {
-        ...prev.keystore,
-        mirrorOutputPath: `${outPath}_miosign`,
-      },
-    }));
-    showNotice(`Projet hybride défini comme projet actif : ${outPath}`, 'success');
-  };
-
-  const handleTogglePackage = (id: string) => {
-    setWorkspace((prev) => ({
-      ...prev,
-      packages: prev.packages.map((p) => (p.id === id ? { ...p, selected: !p.selected } : p)),
-    }));
-  };
-
-  const handleToggleAllVisible = (ids: string[], selected: boolean) => {
-    const idSet = new Set(ids);
-    setWorkspace((prev) => ({
-      ...prev,
-      packages: prev.packages.map((p) => (idSet.has(p.id) ? { ...p, selected } : p)),
-    }));
-  };
-
-  const handleRunPipeline = (dryRun: boolean) => {
-    setIsRunning(true);
-    setActiveTab('pipeline');
-    window.setTimeout(() => {
-      const result = executeResignPipeline(workspace, { dryRun });
-      setLastRun(result);
-      if (!dryRun && result.overallStatus !== 'blocked') {
-        setWorkspace(result.updatedWorkspace);
-      }
-      setIsRunning(false);
-      if (result.overallStatus === 'blocked') {
-        showNotice('Exécution bloquée : corrige les risques critiques de bootloop ci-dessous.', 'error');
-      } else if (dryRun) {
-        showNotice(`Simulation Dry-Run terminée : ${result.signedCount} paquets vérifiés.`, 'info');
-      } else {
-        showNotice(
-          `Pipeline terminé : ${result.signedCount} paquets resignés, ${result.updatedMacFiles} mac_permissions mis à jour, ${result.syncedPartitions} partitions synchronisées.`,
-          'success',
-        );
-      }
-    }, 180);
   };
 
   const handleFixOne = (action: NonNullable<BootloopCheck['fixAction']>) => {
@@ -353,10 +204,48 @@ export default function App() {
     showNotice('Tous les correctifs anti-bootloop automatiques ont été appliqués.', 'success');
   };
 
-  const handleResetWorkspace = () => {
-    setWorkspace(DEFAULT_WORKSPACE);
-    setLastRun(null);
-    showNotice('Projet d’exemple réinitialisé.', 'info');
+  const handleRunPipeline = (dryRun: boolean) => {
+    setIsRunning(true);
+    window.setTimeout(() => {
+      const result = executeResignPipeline(workspace, { dryRun });
+      const keyLabel =
+        keyChoice === 'random'
+          ? 'Clés aléatoires éphémères (non sauvegardées)'
+          : keyChoice === 'generate_new'
+          ? 'Nouveau trousseau par rôle (.key généré)'
+          : activeBundle
+          ? `Fichier .key importé : ${activeBundle.name}.key (${activeBundle.algorithm}, sans mot de passe)`
+          : 'Trousseau par défaut (aucun .key importé)';
+      result.logs.unshift(`[CLÉ] ${keyLabel}`);
+      result.logs.push('[AVB] vbmeta.img et boot.img laissés strictement intacts.');
+
+      setLastRun(result);
+      if (!dryRun && result.overallStatus !== 'blocked') {
+        const refreshedArt = scanProjectArtElements(
+          result.updatedWorkspace.art.apiLevel,
+          result.updatedWorkspace.art.instructionSet,
+          result.updatedWorkspace.packages,
+          result.updatedWorkspace.art.hostArtDir,
+        );
+        setWorkspace({
+          ...result.updatedWorkspace,
+          art: { ...result.updatedWorkspace.art, discoveredItems: refreshedArt },
+        });
+        setArtProjectPath(result.targetProjectPath);
+      }
+      setIsRunning(false);
+
+      if (result.overallStatus === 'blocked') {
+        showNotice('Exécution bloquée : corrige les risques critiques ci-dessus.', 'error');
+      } else if (dryRun) {
+        showNotice(`Simulation terminée : ${result.signedCount} paquets vérifiés.`, 'info');
+      } else {
+        showNotice(
+          `Signature terminée : ${result.signedCount} paquets · Cache ART prêt sur ${result.targetProjectPath}`,
+          'success',
+        );
+      }
+    }, 160);
   };
 
   const handleDownloadReport = () => {
@@ -367,8 +256,6 @@ export default function App() {
       outputMode: lastRun.outputMode,
       targetProjectPath: lastRun.targetProjectPath,
       overallStatus: lastRun.overallStatus,
-      newCertFingerprint: lastRun.newCertFingerprint,
-      roleFingerprints: lastRun.roleFingerprints,
       signedCount: lastRun.signedCount,
       skippedApexCount: lastRun.skippedApexCount,
       skippedOemCount: lastRun.skippedOemCount,
@@ -376,7 +263,6 @@ export default function App() {
       purgedOatCount: lastRun.purgedOatCount,
       rebuiltOatCount: lastRun.rebuiltOatCount,
       syncedPartitions: lastRun.syncedPartitions,
-      auditAfter: lastRun.auditAfter,
       logs: lastRun.logs,
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
@@ -387,7 +273,98 @@ export default function App() {
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const handleScanArt = () => {
+    setWorkspace((prev) => ({
+      ...prev,
+      art: {
+        ...prev.art,
+        discoveredItems: scanProjectArtElements(
+          prev.art.apiLevel,
+          prev.art.instructionSet,
+          prev.packages,
+          prev.art.hostArtDir,
+        ),
+      },
+    }));
+    setLastArtLog([
+      `[SCAN] Projet cible : ${artProjectPath || workspace.mioProjectPath}`,
+      `[SCAN] API ${workspace.art.apiLevel} · ${workspace.art.instructionSet} · ${oatFilesCount} artefact(s) oat/ détecté(s).`,
+    ]);
+    showNotice('Scan ART terminé.', 'success');
+  };
+
+  const handleRunArtMaintenance = (action: 'purge' | 'rebuild', includeBootImages: boolean) => {
+    const target = artProjectPath.trim() || workspace.mioProjectPath;
+    let affected = 0;
+
+    setWorkspace((prev) => {
+      const nextPackages = prev.packages.map((p) => {
+        if (p.kind === 'apex' || p.kind === 'capex') return p;
+        if (action === 'purge') {
+          affected += p.oatFiles.length;
+          return { ...p, oatFiles: [] };
+        }
+        const dir = p.relativePath.substring(0, p.relativePath.lastIndexOf('/'));
+        const stem = p.relativePath.substring(p.relativePath.lastIndexOf('/') + 1).replace(/\.(apk|jar)$/i, '');
+        const oatBase = `${dir}/oat/${prev.art.instructionSet}/${stem}`;
+        const files = [`${oatBase}.odex`, `${oatBase}.vdex`];
+        if (prev.art.generateArtProfile) files.push(`${oatBase}.art`);
+        affected += files.length;
+        return { ...p, oatFiles: files };
+      });
+
+      const artMode: ArtMode = action === 'purge' ? 'purge_safe' : 'rebuild_dex2oat';
+      const nextPartitions = prev.partitions.map((part) => {
+        const res = synchronizeMioPartition(
+          part,
+          action === 'purge' ? prev.packages : nextPackages,
+          prev.macSigners,
+          artMode,
+          prev.art.instructionSet,
+        );
+        return {
+          ...part,
+          fsConfigRaw: res.syncedFsConfig,
+          fileContextsRaw: res.syncedFileContexts,
+          estimatedSizeBytes: res.newSizeBytes,
+        };
+      });
+
+      return {
+        ...prev,
+        art: {
+          ...prev.art,
+          mode: artMode,
+          discoveredItems: scanProjectArtElements(
+            prev.art.apiLevel,
+            prev.art.instructionSet,
+            nextPackages,
+            prev.art.hostArtDir,
+          ),
+        },
+        packages: nextPackages,
+        partitions: nextPartitions,
+      };
+    });
+
+    if (action === 'purge') {
+      setLastArtLog([
+        `[PURGE] Cible (sur place) : ${target}`,
+        `[PURGE] ${affected} artefact(s) .odex/.vdex/.art supprimé(s)${includeBootImages ? ' + boot-*.{art,oat,vdex} inclus' : ''}.`,
+        '[SYNC] fs_config, file_contexts et size.txt mis à jour pour Mio-Kitchen.',
+      ]);
+      showNotice('Caches ART supprimés et projet Mio-Kitchen synchronisé.', 'success');
+    } else {
+      setLastArtLog([
+        `[REBUILD] Cible (sur place) : ${target}`,
+        `[REBUILD] ${affected} artefact(s) oat/ planifié(s) via dex2oat (${workspace.art.compilerFilter}).`,
+        '[NOTE] Sur Ubuntu, si le binaire hôte dex2oat est absent, MioSign bascule automatiquement en purge_safe.',
+      ]);
+      showNotice('Régénération ART planifiée et ré-indexée dans Mio-Kitchen.', 'success');
+    }
   };
 
   const handleDownloadZip = async () => {
@@ -402,8 +379,7 @@ export default function App() {
     }
   };
 
-  const currentNavLabel = NAV_ITEMS.find((n) => n.id === activeTab)?.label ?? 'Vue d’ensemble';
-
+  const currentNavLabel = NAV_ITEMS.find((n) => n.id === activeTab)?.label ?? 'Accueil';
   const selectTab = (tab: NavTab) => {
     setActiveTab(tab);
     setMobileMenuOpen(false);
@@ -411,12 +387,13 @@ export default function App() {
 
   return (
     <div className="min-h-screen flex bg-[#f6f7f9] text-slate-900">
-      {/* Desktop sidebar */}
-      <aside className="hidden lg:flex lg:flex-col lg:w-60 lg:shrink-0 border-r border-slate-200 bg-white">
-        <div className="h-16 px-5 flex items-center border-b border-slate-200">
+      {/* Desktop sidebar — strictly 4 tabs */}
+      <aside className="hidden lg:flex lg:flex-col lg:w-56 lg:shrink-0 border-r border-slate-200 bg-white">
+        <div className="h-16 px-5 flex flex-col justify-center border-b border-slate-200">
           <span className="text-base font-semibold tracking-tight text-slate-900 whitespace-nowrap">
             MioSign Studio
           </span>
+          <span className="text-[11px] text-slate-500">ROM Resigner · sans vbmeta</span>
         </div>
 
         <nav aria-label="Navigation principale" className="flex-1 p-3 space-y-1">
@@ -428,30 +405,25 @@ export default function App() {
                 key={item.id}
                 type="button"
                 onClick={() => selectTab(item.id)}
-                className={`w-full flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-sm font-medium transition-colors whitespace-nowrap ${
+                className={`w-full flex items-center gap-2.5 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors whitespace-nowrap ${
                   active
                     ? 'bg-blue-50 text-blue-800'
                     : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
                 }`}
               >
-                <span className="flex items-center gap-2.5">
-                  <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-                  {item.label}
-                </span>
-                {item.id === 'pipeline' && bootloopAudit.blockerCount > 0 && (
-                  <span className="text-xs font-mono text-red-700 tabular-nums">
-                    {bootloopAudit.blockerCount}
-                  </span>
-                )}
+                <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                {item.label}
               </button>
             );
           })}
         </nav>
 
         <div className="p-4 border-t border-slate-200 text-xs text-slate-500 space-y-1">
-          <p className="font-medium text-slate-700 truncate">{workspace.projectName}</p>
+          <p className="font-medium text-slate-700 truncate">
+            {folderScan ? folderScan.folderName : workspace.projectName}
+          </p>
           <p className="font-mono">
-            API {workspace.apiLevel} · {workspace.deviceArch}
+            {activeBundle ? `${activeBundle.name}.key` : 'Aucune clé .key'}
           </p>
         </div>
       </aside>
@@ -525,7 +497,7 @@ export default function App() {
           </button>
         </header>
 
-        <main className="flex-1 w-full max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
+        <main className="flex-1 w-full max-w-[1200px] mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
           {notice && (
             <div
               role="status"
@@ -541,82 +513,68 @@ export default function App() {
             </div>
           )}
 
-          {activeTab === 'overview' && (
-            <OverviewView
-              workspace={workspace}
+          {activeTab === 'home' && (
+            <HomeView
+              projectName={workspace.projectName}
+              mioProjectPath={workspace.mioProjectPath}
+              partitions={workspace.partitions}
+              packages={workspace.packages}
               syncResults={syncResults}
-              artPlan={artPlan}
-              onNavigate={selectTab}
+              trustGraph={trustGraph}
+              audit={bootloopAudit}
+              macSignersCount={new Set(workspace.macSigners.map((m) => m.filePath)).size}
+              verifiedAt={verifiedAt}
+              folderScan={folderScan}
+              onChangeProjectPath={(mioProjectPath) =>
+                setWorkspace((prev) => ({ ...prev, mioProjectPath }))
+              }
+              onPickFolder={handlePickFolder}
+              onSyncAll={handleApplyAllSynced}
+              onVerify={handleVerify}
             />
           )}
 
-          {activeTab === 'pipeline' && (
-            <PipelineView
+          {activeTab === 'keymaker' && (
+            <KeyMakerView
+              activeBundle={activeBundle}
+              onBundleChange={handleBundleChange}
+              onError={(msg) => showNotice(msg, 'error')}
+            />
+          )}
+
+          {activeTab === 'signer' && (
+            <SignerView
+              mioProjectPath={workspace.mioProjectPath}
+              keystore={workspace.keystore}
+              artMode={workspace.art.mode}
               audit={bootloopAudit}
+              keyChoice={keyChoice}
+              activeBundle={activeBundle}
               lastRun={lastRun}
-              outputMode={workspace.keystore.outputMode}
-              targetProjectPath={
-                workspace.keystore.outputMode === 'mirror'
-                  ? workspace.keystore.mirrorOutputPath.trim() ||
-                    `${workspace.mioProjectPath}_miosign`
-                  : workspace.mioProjectPath
-              }
               isRunning={isRunning}
-              onRunDry={() => handleRunPipeline(true)}
-              onRunExecute={() => handleRunPipeline(false)}
-              onFixOne={handleFixOne}
+              onChangeKeyChoice={setKeyChoice}
+              onImportBundle={(bundle, label) =>
+                handleBundleChange(bundle, `Fichier .key prêt sans mot de passe : ${label}`)
+              }
+              onError={(msg) => showNotice(msg, 'error')}
+              onChangeKeystore={handleChangeKeystore}
+              onChangeArtMode={handleChangeArtMode}
               onFixAll={handleFixAll}
-              onResetWorkspace={handleResetWorkspace}
+              onFixOne={handleFixOne}
+              onRunPipeline={handleRunPipeline}
               onDownloadReport={handleDownloadReport}
             />
           )}
 
-          {activeTab === 'mio' && (
-            <MioKitchenView
-              partitions={workspace.partitions}
-              syncResults={syncResults}
-              mioProjectPath={workspace.mioProjectPath}
-              hybridMix={workspace.hybridMix}
-              onUpdateProjectPath={(mioProjectPath) =>
-                setWorkspace((prev) => ({ ...prev, mioProjectPath }))
-              }
-              onChangeHybridMix={handleChangeHybridMix}
-              onUpdateHybridPartition={handleUpdateHybridPartition}
-              onApplyHybridOutput={handleApplyHybridOutput}
-              onUpdatePartitionRaw={handleUpdatePartitionRaw}
-              onApplySyncedConfig={handleApplySyncedConfig}
-              onApplyAllSynced={handleApplyAllSynced}
-            />
-          )}
-
           {activeTab === 'art' && (
-            <ArtCacheView
+            <ArtView
+              artProjectPath={artProjectPath}
               art={workspace.art}
-              packages={workspace.packages}
-              artPlan={artPlan}
-              onChangeArt={handleChangeArt}
+              oatFilesCount={oatFilesCount}
+              lastArtLog={lastArtLog}
+              onChangeArtProjectPath={setArtProjectPath}
               onScanArt={handleScanArt}
-              onApplyArt={handleApplyArt}
-            />
-          )}
-
-          {activeTab === 'signing' && (
-            <SigningView
-              keystore={workspace.keystore}
-              packages={workspace.packages}
-              trustGraph={trustGraph}
-              onChangeKeystore={handleChangeKeystore}
-              onTogglePackage={handleTogglePackage}
-              onToggleAllVisible={handleToggleAllVisible}
-              onLaunchPipeline={() => handleRunPipeline(false)}
-            />
-          )}
-
-          {activeTab === 'repo' && (
-            <RepoExportView
-              files={repoFiles}
-              isExporting={isExporting}
-              onDownloadZip={handleDownloadZip}
+              onRunMaintenance={handleRunArtMaintenance}
             />
           )}
         </main>

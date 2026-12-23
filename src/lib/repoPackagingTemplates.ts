@@ -260,7 +260,7 @@ Categories=Development;Utility;
 export function buildWrappers(): { cli: string; gui: string; postinst: string } {
   return {
     cli: `#!/usr/bin/env bash\nexec /opt/rom-resigner/app/cli/rom-resigner "$@"\n`,
-    gui: `#!/usr/bin/env bash\nexec /opt/rom-resigner/app/gui/rom-resigner-gui "$@"\n`,
+    gui: `#!/usr/bin/env bash\nmkdir -p "\${HOME}/.cache/miosign"\nexec /opt/rom-resigner/app/gui/rom-resigner-gui "$@" >> "\${HOME}/.cache/miosign/gui.log" 2>&1\n`,
     postinst: `#!/usr/bin/env bash\nset -e\ncommand -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q /usr/share/applications || true\n`,
   };
 }
@@ -337,10 +337,18 @@ rom-resigner --help # Ligne de commande
 2. Le workflow \`.github/workflows/build-deb.yml\` exécute \`ruff\`, \`bandit\`, \`pytest\`, télécharge automatiquement **Android Build-Tools 35.0.0** (\`apksigner.jar\` + \`zipalign\`) via \`packaging/scripts/fetch_tools.sh\`, génère le JRE minimal \`jlink\`, compile les binaires PyInstaller CLI/GUI et publie le \`.deb\` offline dans **Actions → Artifacts** et **GitHub Releases**.
 3. Optionnel : pour re-signer aussi des \`.jar\` système déjà signés, dépose \`signapk.jar\` et \`lib/libconscrypt_openjdk_jni.so\` dans \`vendor_tools/\` avant le push.
 
+## Interface graphique épurée (4 onglets)
+1. **Accueil** : un seul champ pour sélectionner le projet Mio-Kitchen unpacké → synchronisation automatique des partitions + bouton **VERIFY** (groupement des clés détectées, rôles, \`sharedUserId\`, \`mac_permissions.xml\`).
+2. **Key Maker** : génération et inspection de fichiers **\`.key\`** réutilisables **sans mot de passe** (\`miosign-key-bundle/v1\`, compatibles Web Studio & Ubuntu).
+3. **Signer** : signature des APK (et JAR si \`signapk.jar\` est présent) en respectant la chaîne de confiance par rôle, \`mac_permissions.xml\`, \`otacerts.zip\`, cache ART et sync Mio-Kitchen (miroir par défaut). Choix : importer \`.key\`, générer un nouveau trousseau par rôle, ou clés aléatoires.
+4. **Cache ART** : champ de projet dédié (pré-rempli avec le projet miroir) travaillant **sur place** pour supprimer (\`.odex\`, \`.vdex\`, \`.art\`, option \`boot-*.{art,oat,vdex}\`) ou régénérer via \`dex2oat\`.
+
+> **Périmètre** : MioSign ne modifie pas \`vbmeta.img\` ni \`boot.img\`. Testez toujours votre build via **DSU Sideloader** avant un flash permanent.
+
 ## Nouveautés majeures du moteur intelligent
+- **Exécution asynchrone (QThread)** : tous les boutons de l'interface Ubuntu (\`Synchroniser\`, \`VERIFY\`, \`Key Maker\`, \`Signer\`, \`Cache ART\`) tournent en arrière-plan sans jamais figer la fenêtre.
 - **Graphe de chaîne de confiance** (\`src/core/trust_chain.py\` + \`src/core/manifest_inspector.py\`) : lecture AXML binaire de \`sharedUserId\` et permissions \`signature\`, extraction multi-schémas **v1/v2/v3/v3.1**, règles \`<signer>\`/\`<cert>\`/\`<package>\` et refus strict de repli silencieux quand \`preserve_per_role=True\`.
 - **Support complet SAR (\`system/system/...\`)** pour \`mac_permissions.xml\`, \`otacerts.zip\`, \`bootclasspath.pb\` et \`boot-*.{art,oat,vdex}\`.
 - **Miroir Mio-Kitchen fidèle** : copie 100 % des liens symboliques Android (y compris absolus/dangling vers \`/apex\`, \`/vendor\`), lecture réelle de \`config/<part>_fs_type\`, parsing tolérant aux espaces dans \`fs_config\`/\`file_contexts\`, vérification post-signature \`zipalign -c -P 16 4\`, signature parallèle (\`--workers\`) et rapport JSON complet dans \`config/miosign_last_report.json\`.
-- **Limite matérielle honnête** : si le bootloader/AVB (\`vbmeta\`, \`dm-verity\`) vérifie encore les hashes système ou si tu re-signes des APK Google (GMS), MioSign te le signale et protège par défaut les conteneurs APEX/CAPEX et les apps OEM/GMS.
 `;
 }

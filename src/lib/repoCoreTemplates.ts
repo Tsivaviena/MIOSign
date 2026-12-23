@@ -1138,6 +1138,93 @@ def process_art_for_packages(
         _cleanup_empty_dirs(oat_root)
 
     return result
+
+
+def collect_project_packages(project_root: Path, partitions: list[str]) -> list[Path]:
+    """Liste tous les .apk/.jar du projet sans suivre les liens symboliques."""
+    found: list[Path] = []
+    for part in partitions:
+        root = project_root / part
+        if not root.is_dir():
+            continue
+        for pkg in root.rglob("*"):
+            if pkg.is_symlink() or not pkg.is_file():
+                continue
+            if pkg.suffix.lower() in (".apk", ".jar"):
+                found.append(pkg)
+    return found
+
+
+def run_art_maintenance(
+    project_root: Path,
+    opts: ArtOptions,
+    *,
+    action: str = "purge",
+    include_boot_images: bool = False,
+    sync_mio: bool = True,
+    backup: bool = True,
+) -> ArtResult:
+    """Travaille directement sur place dans le projet cible (miroir ou projet sélectionné)."""
+    from src.core.mio_sync import detect_mio_partitions, detect_partition_fs_type, synchronize_partition
+
+    partitions = detect_mio_partitions(project_root)
+    mode = "purge_safe" if action == "purge" else "rebuild_dex2oat"
+    effective_opts = ArtOptions(
+        mode=mode,
+        api_level=opts.api_level,
+        instruction_set=opts.instruction_set,
+        compiler_filter=opts.compiler_filter,
+        boot_image_name=opts.boot_image_name,
+        generate_art_image=opts.generate_art_image,
+        avoid_storing_invocation=opts.avoid_storing_invocation,
+        use_project_profiles=opts.use_project_profiles,
+        host_art_dir=opts.host_art_dir,
+    )
+    pkgs = collect_project_packages(project_root, partitions)
+    res = process_art_for_packages(project_root, pkgs, effective_opts)
+
+    if action == "purge":
+        # Purge aussi les résidus oat/ orphelins qui ne correspondent plus à un APK/JAR présent
+        for part in partitions:
+            p_root = project_root / part
+            if not p_root.is_dir():
+                continue
+            for ext in ("*.odex", "*.vdex", "*.art"):
+                for artifact in list(p_root.rglob(ext)):
+                    if "oat" not in artifact.parts or artifact.is_symlink():
+                        continue
+                    artifact.unlink(missing_ok=True)
+                    rel = artifact.relative_to(project_root).as_posix()
+                    if rel not in res.purged_files:
+                        res.purged_files.append(rel)
+            for oat_dir in sorted(p_root.rglob("oat"), key=lambda p: len(p.parts), reverse=True):
+                if oat_dir.is_dir():
+                    _cleanup_empty_dirs(oat_dir)
+
+    if include_boot_images:
+        sys_root = resolve_partition_root(project_root, "system")
+        fw_dir = sys_root / "framework"
+        for arch_dir in (fw_dir / "arm64", fw_dir / "arm"):
+            if not arch_dir.is_dir():
+                continue
+            for boot_file in arch_dir.glob("boot*.*"):
+                if boot_file.suffix in (".art", ".oat", ".vdex") and not boot_file.is_symlink():
+                    boot_file.unlink(missing_ok=True)
+                    rel = boot_file.relative_to(project_root).as_posix()
+                    if rel not in res.purged_files:
+                        res.purged_files.append(rel)
+
+    if sync_mio:
+        for part in partitions:
+            synchronize_partition(
+                project_root,
+                part,
+                fs_type=detect_partition_fs_type(project_root, part),
+                backup=backup,
+                dry_run=False,
+            )
+
+    return res
 `;
 }
 
@@ -1217,8 +1304,23 @@ def _der_hex_to_sha256(der_hex: str) -> str | None:
         return None
 
 
-def load_role_keyset(keys_dir: Path, *, preserve_per_role: bool = True) -> dict[str, RoleKeyPair]:
-    """Charge une paire distincte par rôle. Zéro repli silencieux quand preserve_per_role=True."""
+def load_role_keyset(
+    keys_source: Path,
+    *,
+    preserve_per_role: bool = True,
+    extract_dir: Path | None = None,
+) -> dict[str, RoleKeyPair]:
+    """Charge un trousseau depuis un fichier .key (sans mot de passe) OU un dossier .pk8/.x509.pem."""
+    keys_dir = keys_source
+    if keys_source.is_file():
+        from src.core.keystore import extract_key_bundle_to_dir
+
+        if extract_dir is None:
+            raise ValueError("extract_dir requis pour charger un fichier .key.")
+        keys_dir, bundle_mode = extract_key_bundle_to_dir(keys_source, extract_dir)
+        if bundle_mode == "single":
+            preserve_per_role = False
+
     keyset: dict[str, RoleKeyPair] = {}
     if preserve_per_role:
         missing: list[str] = []
@@ -1356,12 +1458,7 @@ def build_trust_graph(
     for uid, group in report.shared_uid_groups.items():
         roles = {n.resolved_role for n in group}
         if len(roles) > 1:
-            non_null = [r for r in roles if r is not None]
-            if len(non_null) == 1 and "platform" in non_null:
-                # Si l'un des membres est platform, propager platform uniquement si explicitement permis ? Non : signaler conflit !
-                report.split_shared_uids.append(f"{uid}:{sorted(str(r) for r in roles)}")
-            else:
-                report.split_shared_uids.append(f"{uid}:{sorted(str(r) for r in roles)}")
+            report.split_shared_uids.append(f"{uid}:{sorted(str(r) for r in roles)}")
 
     # Liens de permissions signature
     for node in nodes:
@@ -1600,6 +1697,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -1607,8 +1705,9 @@ from typing import Callable
 
 from src.core.art_cache import ArtOptions, discover_art_environment, process_art_for_packages
 from src.core.bootloop_guard import run_preflight_guard
+from src.core.keystore import generate_full_keyset
 from src.core.mac_permissions import find_all_mac_permissions, update_mac_permissions_signatures
-from src.core.manifest_inspector import inspect_apk_manifest
+from src.core.manifest_inspector import ManifestInfo, inspect_apk_manifest
 from src.core.mio_sync import (
     create_mio_mirror,
     detect_mio_partitions,
@@ -1684,8 +1783,7 @@ def scan_trust_graph(
                 elif suf in (".apex", ".capex"):
                     apex_count += 1
 
-    nodes: list[PackageNode] = []
-    for pkg in candidates:
+    def _inspect_one(pkg: Path) -> PackageNode:
         is_jar = pkg.suffix.lower() == ".jar"
         signed = has_existing_signature(pkg)
         old_hex: str | None = None
@@ -1693,19 +1791,24 @@ def scan_trust_graph(
         schemes: list[str] = []
         if signed:
             old_hex, sha_list, schemes = extract_primary_cert_identity(sign_cfg, pkg)
-        manifest = inspect_apk_manifest(pkg) if not is_jar else inspect_apk_manifest(pkg)
-        nodes.append(
-            PackageNode(
-                path=pkg,
-                rel_path=pkg.relative_to(project_root).as_posix(),
-                is_jar=is_jar,
-                is_signed=signed,
-                old_der_hex=old_hex,
-                old_sha256_list=sha_list,
-                schemes=schemes,
-                manifest=manifest,
-            )
+        manifest = ManifestInfo() if is_jar else inspect_apk_manifest(pkg)
+        return PackageNode(
+            path=pkg,
+            rel_path=pkg.relative_to(project_root).as_posix(),
+            is_jar=is_jar,
+            is_signed=signed,
+            old_der_hex=old_hex,
+            old_sha256_list=sha_list,
+            schemes=schemes,
+            manifest=manifest,
         )
+
+    workers = max(1, min(sign_cfg.workers, 6, len(candidates) or 1))
+    if workers == 1:
+        nodes = [_inspect_one(pkg) for pkg in candidates]
+    else:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            nodes = list(pool.map(_inspect_one, candidates))
 
     graph = build_trust_graph(nodes, mac_rules, keep_oem_untouched=keep_oem_untouched)
     return partitions, mac_files, mac_rules, graph, apex_count
@@ -1713,7 +1816,7 @@ def scan_trust_graph(
 
 def run_full_pipeline(
     project_root: Path,
-    keys_dir: Path,
+    keys_source: Path | None,
     sign_cfg: SignConfig,
     art_opts: ArtOptions,
     *,
@@ -1781,67 +1884,84 @@ def run_full_pipeline(
             log(f"[BLOCAGE] {msg}")
         return summary
 
-    role_keys = load_role_keyset(keys_dir, preserve_per_role=preserve_per_role)
-    cert_map: dict[str, str] = {}
-    to_sign: list[PackageNode] = []
+    with tempfile.TemporaryDirectory(prefix="miosign_keys_") as key_tmp:
+        key_tmp_path = Path(key_tmp)
+        if keys_source is None:
+            log("[CLES] Génération de clés aléatoires par rôle pour cette signature…")
+            generate_full_keyset(key_tmp_path)
+            role_keys = load_role_keyset(key_tmp_path, preserve_per_role=preserve_per_role)
+        else:
+            role_keys = load_role_keyset(
+                keys_source,
+                preserve_per_role=preserve_per_role,
+                extract_dir=key_tmp_path,
+            )
 
-    for node in graph.nodes:
-        if node.is_jar and not node.is_signed:
-            summary.skipped_unsigned_jars += 1
-            continue
-        if node.resolved_role is None:
-            summary.skipped_oem_count += 1
-            log(f"[OEM] Conservé intact : {node.rel_path}")
-            continue
-        pair = role_keys[node.resolved_role]
-        if node.old_der_hex:
-            cert_map[node.old_der_hex] = pair.cert_der_hex
-        to_sign.append(node)
+        cert_map: dict[str, str] = {}
+        to_sign: list[PackageNode] = []
 
-    if dry_run:
-        for node in to_sign:
-            log(f"[DRY-RUN SIGN:{node.resolved_role}] {node.rel_path}")
-            summary.signed_count += 1
-    else:
-        max_workers = max(1, min(sign_cfg.workers, len(to_sign) or 1))
-        if max_workers == 1:
+        for node in graph.nodes:
+            if node.is_jar and not node.is_signed:
+                summary.skipped_unsigned_jars += 1
+                continue
+            if node.resolved_role is None:
+                summary.skipped_oem_count += 1
+                log(f"[OEM] Conservé intact : {node.rel_path}")
+                continue
+            if node.is_jar and not sign_cfg.signapk_jar.is_file():
+                summary.warnings.append(
+                    f"signapk.jar absent : {node.rel_path} conservé intact (déposer signapk.jar dans vendor_tools/)."
+                )
+                continue
+            pair = role_keys[node.resolved_role]
+            if node.old_der_hex:
+                cert_map[node.old_der_hex] = pair.cert_der_hex
+            to_sign.append(node)
+
+        if dry_run:
             for node in to_sign:
-                pair = role_keys[node.resolved_role]  # type: ignore[index]
-                sign_package_atomic(sign_cfg, node.path, pair.cert_pem, pair.key_pk8, is_jar=node.is_jar)
-                log(f"[SIGNED:{node.resolved_role}] {node.rel_path}")
+                log(f"[DRY-RUN SIGN:{node.resolved_role}] {node.rel_path}")
                 summary.signed_count += 1
         else:
-            with ThreadPoolExecutor(max_workers=max_workers) as pool:
-                futs = {
-                    pool.submit(
-                        sign_package_atomic,
-                        sign_cfg,
-                        node.path,
-                        role_keys[node.resolved_role].cert_pem,  # type: ignore[index]
-                        role_keys[node.resolved_role].key_pk8,  # type: ignore[index]
-                        is_jar=node.is_jar,
-                    ): node
-                    for node in to_sign
-                }
-                for fut in as_completed(futs):
-                    node = futs[fut]
-                    fut.result()
+            max_workers = max(1, min(sign_cfg.workers, len(to_sign) or 1))
+            if max_workers == 1:
+                for node in to_sign:
+                    pair = role_keys[node.resolved_role]  # type: ignore[index]
+                    sign_package_atomic(sign_cfg, node.path, pair.cert_pem, pair.key_pk8, is_jar=node.is_jar)
                     log(f"[SIGNED:{node.resolved_role}] {node.rel_path}")
                     summary.signed_count += 1
+            else:
+                with ThreadPoolExecutor(max_workers=max_workers) as pool:
+                    futs = {
+                        pool.submit(
+                            sign_package_atomic,
+                            sign_cfg,
+                            node.path,
+                            role_keys[node.resolved_role].cert_pem,  # type: ignore[index]
+                            role_keys[node.resolved_role].key_pk8,  # type: ignore[index]
+                            is_jar=node.is_jar,
+                        ): node
+                        for node in to_sign
+                    }
+                    for fut in as_completed(futs):
+                        node = futs[fut]
+                        fut.result()
+                        log(f"[SIGNED:{node.resolved_role}] {node.rel_path}")
+                        summary.signed_count += 1
 
-    resigned = [n.path for n in to_sign]
+        resigned = [n.path for n in to_sign]
 
-    # Mapping 1-à-1 par rôle dans tous les mac_permissions.xml (classique & SAR)
-    for old_sig, role in mac_rules.sig_to_role.items():
-        if role in role_keys:
-            cert_map[old_sig] = role_keys[role].cert_der_hex
-    summary.mac_updates = update_mac_permissions_signatures(mac_files, cert_map, dry_run=dry_run)
-    log(f"[SELINUX] mac_permissions.xml traités (mapping 1-à-1) : {len(summary.mac_updates)}")
+        # Mapping 1-à-1 par rôle dans tous les mac_permissions.xml (classique & SAR)
+        for old_sig, role in mac_rules.sig_to_role.items():
+            if role in role_keys:
+                cert_map[old_sig] = role_keys[role].cert_der_hex
+        summary.mac_updates = update_mac_permissions_signatures(mac_files, cert_map, dry_run=dry_run)
+        log(f"[SELINUX] mac_permissions.xml traités (mapping 1-à-1) : {len(summary.mac_updates)}")
 
-    # Mise à jour atomique d'otacerts.zip
-    summary.otacerts_updated = update_otacerts_zip(target_root, role_keys["releasekey"].cert_pem, dry_run=dry_run)
-    if summary.otacerts_updated:
-        log(f"[OTA] otacerts.zip mis à jour : {summary.otacerts_updated}")
+        # Mise à jour atomique d'otacerts.zip
+        summary.otacerts_updated = update_otacerts_zip(target_root, role_keys["releasekey"].cert_pem, dry_run=dry_run)
+        if summary.otacerts_updated:
+            log(f"[OTA] otacerts.zip mis à jour : {summary.otacerts_updated}")
 
     if not dry_run:
         art_res = process_art_for_packages(target_root, resigned, art_opts)
@@ -1958,6 +2078,140 @@ def generate_keypair(
 
 def generate_full_keyset(out_dir: Path, **kwargs: object) -> list[tuple[Path, Path]]:
     return [generate_keypair(out_dir, name, **kwargs) for name in DEFAULT_KEY_NAMES]
+
+
+BUNDLE_FORMAT = "miosign-key-bundle/v1"
+BUNDLE_ROLES = (
+    "platform",
+    "shared",
+    "media",
+    "networkstack",
+    "bluetooth",
+    "nfc",
+    "sdk_sandbox",
+    "releasekey",
+)
+
+
+def _generate_bundle_entry(
+    key_name: str,
+    *,
+    algorithm: str,
+    common_name: str,
+    validity_days: int,
+) -> dict[str, str]:
+    import base64
+
+    if algorithm == "EC-P256":
+        private_key = ec.generate_private_key(ec.SECP256R1())
+    elif algorithm == "RSA-4096":
+        private_key = rsa.generate_private_key(public_exponent=65537, key_size=4096)
+    else:
+        private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+    subject = issuer = x509.Name([
+        x509.NameAttribute(NameOID.COMMON_NAME, f"{common_name} ({key_name})"),
+        x509.NameAttribute(NameOID.ORGANIZATION_NAME, "MioSign Custom Build"),
+    ])
+    now = datetime.now(timezone.utc)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(issuer)
+        .public_key(private_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now)
+        .not_valid_after(now + timedelta(days=validity_days))
+        .sign(private_key, hashes.SHA256())
+    )
+    cert_pem = cert.public_bytes(serialization.Encoding.PEM).decode("ascii")
+    cert_der = cert.public_bytes(serialization.Encoding.DER)
+    pk8_der = private_key.private_bytes(
+        encoding=serialization.Encoding.DER,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    )
+    return {
+        "certPem": cert_pem,
+        "keyPk8B64": base64.b64encode(pk8_der).decode("ascii"),
+        "certDerHex": cert_der.hex(),
+        "sha256": cert.fingerprint(hashes.SHA256()).hex(),
+    }
+
+
+def generate_key_bundle(
+    out_file: Path,
+    *,
+    name: str | None = None,
+    mode: str = "role_set",
+    algorithm: str = ${pyStr(state.keystore.keyAlgorithm)},
+    common_name: str = ${pyStr(state.keystore.subjectCn)},
+    validity_days: int = ${state.keystore.validityDays},
+) -> dict:
+    """Crée un fichier .key réutilisable sans mot de passe (format miosign-key-bundle/v1)."""
+    import json
+
+    bundle_path = out_file if out_file.suffix == ".key" else out_file.with_suffix(".key")
+    bundle_path.parent.mkdir(parents=True, exist_ok=True)
+    keys: dict[str, dict[str, str]] = {}
+    if mode == "single":
+        entry = _generate_bundle_entry(
+            "releasekey", algorithm=algorithm, common_name=common_name, validity_days=validity_days
+        )
+        for role in BUNDLE_ROLES:
+            keys[role] = entry
+    else:
+        for role in BUNDLE_ROLES:
+            keys[role] = _generate_bundle_entry(
+                role, algorithm=algorithm, common_name=common_name, validity_days=validity_days
+            )
+
+    bundle = {
+        "format": BUNDLE_FORMAT,
+        "name": name or bundle_path.stem,
+        "mode": "single" if mode == "single" else "role_set",
+        "algorithm": algorithm,
+        "subjectCn": common_name,
+        "validityDays": validity_days,
+        "createdAt": datetime.now(timezone.utc).isoformat(),
+        "keys": keys,
+    }
+    bundle_path.write_text(json.dumps(bundle, indent=2) + "\\n", encoding="utf-8")
+    bundle_path.chmod(0o600)
+    return bundle
+
+
+def inspect_key_bundle(bundle_path: Path) -> dict:
+    """Lit et valide un fichier .key sans jamais demander de mot de passe."""
+    import json
+
+    data = json.loads(bundle_path.read_text(encoding="utf-8"))
+    if data.get("format") != BUNDLE_FORMAT:
+        raise ValueError(f"Format .key non reconnu (attendu : {BUNDLE_FORMAT})")
+    keys = data.get("keys")
+    if not isinstance(keys, dict):
+        raise ValueError("Fichier .key invalide : section keys absente.")
+    for role in BUNDLE_ROLES:
+        entry = keys.get(role)
+        if not isinstance(entry, dict) or not entry.get("certPem") or not entry.get("keyPk8B64"):
+            raise ValueError(f"Fichier .key incomplet : rôle manquant ({role}).")
+    return data
+
+
+def extract_key_bundle_to_dir(bundle_path: Path, dest_dir: Path) -> tuple[Path, str]:
+    """Extrait un .key dans un dossier temporaire (mode 0600 sur .pk8)."""
+    import base64
+
+    data = inspect_key_bundle(bundle_path)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    for role in BUNDLE_ROLES:
+        entry = data["keys"][role]
+        cert_file = dest_dir / f"{role}.x509.pem"
+        key_file = dest_dir / f"{role}.pk8"
+        cert_file.write_text(entry["certPem"], encoding="utf-8")
+        key_file.write_bytes(base64.b64decode(entry["keyPk8B64"]))
+        key_file.chmod(0o600)
+    return dest_dir, str(data.get("mode", "role_set"))
 `;
 }
 
@@ -1970,8 +2224,8 @@ import argparse
 import json
 from pathlib import Path
 
-from src.core.art_cache import ArtOptions, discover_art_environment, process_art_for_packages
-from src.core.keystore import generate_full_keyset
+from src.core.art_cache import ArtOptions, discover_art_environment, run_art_maintenance
+from src.core.keystore import generate_full_keyset, generate_key_bundle, inspect_key_bundle
 from src.core.mac_permissions import find_all_mac_permissions
 from src.core.mio_sync import assemble_hybrid_mio_project, detect_mio_partitions, synchronize_partition
 from src.core.pipeline import run_full_pipeline, scan_trust_graph
@@ -2028,7 +2282,7 @@ def _build_art_opts(data: dict, *, mode_override: str | None = None) -> ArtOptio
 def main() -> int:
     parser = argparse.ArgumentParser(
         prog="rom-resigner",
-        description="Resignature Android 12–17 durcie, miroir Mio-Kitchen, graphe de chaîne de confiance & ART/dex2oat",
+        description="Resignature Android 12–17 (sans toucher vbmeta), clés .key sans MDP, miroir Mio-Kitchen & ART",
     )
     parser.add_argument("--config", type=Path, default=None, help="Fichier miosign.config.json")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -2036,7 +2290,7 @@ def main() -> int:
     p_scan = sub.add_parser("scan", help="Analyse un projet Mio-Kitchen unpacké")
     p_scan.add_argument("project", type=Path)
 
-    p_graph = sub.add_parser("trust-graph", help="Analyse le graphe complet de chaîne de confiance (sharedUserId, SELinux, v1/v2/v3)")
+    p_graph = sub.add_parser("trust-graph", help="VERIFY : chaîne de confiance (rôles, sharedUserId, SELinux, v1/v2/v3)")
     p_graph.add_argument("project", type=Path)
     p_graph.add_argument("--resign-oem", action="store_true")
 
@@ -2045,7 +2299,10 @@ def main() -> int:
 
     p_run = sub.add_parser("run", help="Exécute le pipeline complet (miroir par défaut)")
     p_run.add_argument("project", type=Path)
-    p_run.add_argument("--keys", type=Path, required=True, help="Dossier contenant les clés par rôle (.pk8/.x509.pem)")
+    key_group = p_run.add_mutually_exclusive_group(required=True)
+    key_group.add_argument("--keys", type=Path, help="Dossier de clés (.pk8/.x509.pem) ou fichier .key")
+    key_group.add_argument("--key-file", type=Path, help="Fichier .key sans mot de passe (miosign-key-bundle/v1)")
+    key_group.add_argument("--random-keys", action="store_true", help="Génère des clés aléatoires éphémères")
     p_run.add_argument("--output-project", type=Path, default=None, help="Destination du projet miroir Mio-Kitchen")
     p_run.add_argument("--overwrite-mirror", action="store_true")
     p_run.add_argument("--in-place", action="store_true", help="Modifier le projet source sur place (backup config/)")
@@ -2066,9 +2323,23 @@ def main() -> int:
     p_keys.add_argument("out_dir", type=Path)
     p_keys.add_argument("--algo", choices=("RSA-2048", "RSA-4096", "EC-P256"), default="RSA-4096")
 
-    p_art = sub.add_parser("art", help="Purge sûre ou régénération hors ligne dex2oat")
+    p_kb = sub.add_parser("keygen-bundle", help="Génère un fichier .key réutilisable sans mot de passe")
+    p_kb.add_argument("out_file", type=Path)
+    p_kb.add_argument("--algo", choices=("RSA-2048", "RSA-4096", "EC-P256"), default="RSA-4096")
+    p_kb.add_argument("--mode", choices=("role_set", "single"), default="role_set")
+    p_kb.add_argument("--name", type=str, default=None)
+    p_kb.add_argument("--cn", type=str, default="MioSign Local")
+    p_kb.add_argument("--days", type=int, default=9125)
+
+    p_kbi = sub.add_parser("inspect-key", help="Inspecte un fichier .key sans mot de passe")
+    p_kbi.add_argument("key_file", type=Path)
+
+    p_art = sub.add_parser("art", help="Maintenance ART sur place (purge ou régénération dex2oat)")
     p_art.add_argument("project", type=Path)
     p_art.add_argument("--mode", choices=("purge_safe", "rebuild_dex2oat"), default="purge_safe")
+    p_art.add_argument("--include-boot-images", action="store_true")
+    p_art.add_argument("--no-sync", action="store_true")
+    p_art.add_argument("--no-backup", action="store_true")
 
     p_compose = sub.add_parser("compose", help="Assemble un projet Mio-Kitchen hybride (mix de partitions multi-ROM)")
     p_compose.add_argument("--out", type=Path, required=True, help="Dossier du projet hybride à créer")
@@ -2129,9 +2400,10 @@ def main() -> int:
             workers=args.workers,
             page_align_16k=False if args.no_page_align_16k else None,
         )
+        keys_source: Path | None = None if args.random_keys else (args.key_file or args.keys)
         summary = run_full_pipeline(
             args.project,
-            args.keys,
+            keys_source,
             sign_cfg,
             _build_art_opts(cfg_data, mode_override=args.art_mode),
             output_mode=mode,
@@ -2165,14 +2437,37 @@ def main() -> int:
         print(f"{len(pairs)} paires générées dans {args.out_dir}")
         return 0
 
+    if args.command == "keygen-bundle":
+        bundle = generate_key_bundle(
+            args.out_file,
+            name=args.name,
+            mode=args.mode,
+            algorithm=args.algo,
+            common_name=args.cn,
+            validity_days=args.days,
+        )
+        out_path = args.out_file if args.out_file.suffix == ".key" else args.out_file.with_suffix(".key")
+        print(f"Clé .key sans MDP créée : {out_path} (mode={bundle['mode']}, algo={bundle['algorithm']})")
+        return 0
+
+    if args.command == "inspect-key":
+        data = inspect_key_bundle(args.key_file)
+        print(f"Nom={data.get('name')} · mode={data.get('mode')} · algo={data.get('algorithm')} · CN={data.get('subjectCn')}")
+        for role, entry in data["keys"].items():
+            print(f"  - {role}: sha256={entry.get('sha256', '')[:24]}...")
+        return 0
+
     if args.command == "art":
-        parts = detect_mio_partitions(args.project)
-        targets: list[Path] = []
-        for p in parts:
-            targets.extend((args.project / p).rglob("*.apk"))
-            targets.extend((args.project / p).rglob("*.jar"))
-        res = process_art_for_packages(args.project, targets, _build_art_opts(cfg_data, mode_override=args.mode))
-        print(f"Mode utilisé : {res.mode_used} · purgés={len(res.purged_files)} · compilés={len(res.rebuilt_files)}")
+        action = "purge" if args.mode == "purge_safe" else "rebuild"
+        res = run_art_maintenance(
+            args.project,
+            _build_art_opts(cfg_data, mode_override=args.mode),
+            action=action,
+            include_boot_images=args.include_boot_images,
+            sync_mio=not args.no_sync,
+            backup=not args.no_backup,
+        )
+        print(f"Action={action} · mode={res.mode_used} · purgés={len(res.purged_files)} · compilés={len(res.rebuilt_files)}")
         for w in res.warnings:
             print(f"Avertissement : {w}")
         return 0
@@ -2213,42 +2508,202 @@ if __name__ == "__main__":
 }
 
 export function buildGuiMainWindowPy(): string {
-  return `"""Interface graphique Linux PySide6 complète pour MioSign (/usr/bin/rom-resigner-gui)."""
+  return `"""Interface graphique Linux PySide6 épurée à 4 onglets pour MioSign (/usr/bin/rom-resigner-gui)."""
 
 from __future__ import annotations
 
-import json
+import os
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QThread, Signal
+from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QApplication,
+    QButtonGroup,
     QCheckBox,
     QComboBox,
     QFileDialog,
-    QGroupBox,
+    QFormLayout,
+    QFrame,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QMainWindow,
     QMessageBox,
     QProgressBar,
     QPushButton,
-    QScrollArea,
     QSpinBox,
+    QStackedWidget,
+    QTableWidget,
+    QTableWidgetItem,
     QTextEdit,
     QVBoxLayout,
     QWidget,
 )
 
-from src.core.art_cache import ArtOptions, discover_art_environment
-from src.core.keystore import generate_full_keyset
-from src.core.mio_sync import assemble_hybrid_mio_project, detect_mio_partitions, synchronize_partition
+from src.core.art_cache import ArtOptions, discover_art_environment, run_art_maintenance
+from src.core.keystore import generate_key_bundle, inspect_key_bundle
+from src.core.mio_sync import detect_mio_partitions, detect_partition_fs_type
 from src.core.pipeline import run_full_pipeline, scan_trust_graph
 from src.core.signer import SignConfig
 
 DEFAULT_BASE = Path("/opt/rom-resigner")
+
+APP_QSS = """
+QMainWindow, QWidget#contentArea {
+    background-color: #f6f7f9;
+    color: #0f172a;
+    font-size: 13px;
+}
+QFrame#sidebar {
+    background-color: #ffffff;
+    border-right: 1px solid #e2e8f0;
+}
+QFrame#topBar {
+    background-color: #ffffff;
+    border-bottom: 1px solid #e2e8f0;
+}
+QFrame#card {
+    background-color: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+}
+QLabel#brandTitle {
+    font-size: 16px;
+    font-weight: 700;
+    color: #0f172a;
+}
+QLabel#pageTitle {
+    font-size: 20px;
+    font-weight: 700;
+    color: #0f172a;
+}
+QLabel#sectionTitle {
+    font-size: 14px;
+    font-weight: 600;
+    color: #0f172a;
+}
+QLabel#muted {
+    color: #64748b;
+    font-size: 12px;
+}
+QLabel#breadcrumb {
+    color: #475569;
+    font-size: 13px;
+    font-weight: 500;
+}
+QPushButton#navBtn {
+    text-align: left;
+    padding: 10px 14px;
+    border: none;
+    border-radius: 8px;
+    background-color: transparent;
+    color: #475569;
+    font-weight: 500;
+    font-size: 13px;
+}
+QPushButton#navBtn:hover {
+    background-color: #f1f5f9;
+    color: #0f172a;
+}
+QPushButton#navBtn:checked {
+    background-color: #eff6ff;
+    color: #1d4ed8;
+    font-weight: 600;
+}
+QPushButton {
+    min-height: 36px;
+    padding: 0 14px;
+    border-radius: 8px;
+    border: 1px solid #cbd5e1;
+    background-color: #ffffff;
+    color: #0f172a;
+    font-weight: 500;
+}
+QPushButton:hover {
+    background-color: #f8fafc;
+    border-color: #94a3b8;
+}
+QPushButton:disabled {
+    background-color: #f1f5f9;
+    color: #94a3b8;
+    border-color: #e2e8f0;
+}
+QPushButton#primaryBtn {
+    background-color: #1d4ed8;
+    border: 1px solid #1d4ed8;
+    color: #ffffff;
+    font-weight: 600;
+}
+QPushButton#primaryBtn:hover {
+    background-color: #1e40af;
+    border-color: #1e40af;
+}
+QPushButton#primaryBtn:disabled {
+    background-color: #93c5fd;
+    border-color: #93c5fd;
+    color: #ffffff;
+}
+QPushButton#dangerBtn {
+    background-color: #ffffff;
+    border: 1px solid #fca5a5;
+    color: #b91c1c;
+    font-weight: 600;
+}
+QPushButton#dangerBtn:hover {
+    background-color: #fef2f2;
+}
+QLineEdit, QComboBox, QSpinBox {
+    min-height: 36px;
+    padding: 0 10px;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    background-color: #ffffff;
+    color: #0f172a;
+}
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus {
+    border-color: #1d4ed8;
+}
+QTableWidget {
+    background-color: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    gridline-color: #f1f5f9;
+    selection-background-color: #eff6ff;
+    selection-color: #1e3a8a;
+}
+QHeaderView::section {
+    background-color: #f8fafc;
+    color: #475569;
+    font-weight: 600;
+    font-size: 12px;
+    border: none;
+    border-bottom: 1px solid #e2e8f0;
+    padding: 8px 10px;
+}
+QTextEdit#logBox {
+    background-color: #0f172a;
+    color: #e2e8f0;
+    border: 1px solid #1e293b;
+    border-radius: 8px;
+    padding: 8px;
+    font-family: monospace;
+    font-size: 12px;
+}
+QProgressBar {
+    border: none;
+    border-radius: 4px;
+    background-color: #e2e8f0;
+    height: 6px;
+    text-align: center;
+}
+QProgressBar::chunk {
+    background-color: #1d4ed8;
+    border-radius: 4px;
+}
+"""
 
 
 def _default_sign_cfg(*, workers: int = 4, page_align_16k: bool = True) -> SignConfig:
@@ -2263,14 +2718,145 @@ def _default_sign_cfg(*, workers: int = 4, page_align_16k: bool = True) -> SignC
     )
 
 
+def _valid_dir(raw: str) -> Path | None:
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    p = Path(cleaned)
+    return p if p.is_dir() else None
+
+
+def _make_card() -> tuple[QFrame, QVBoxLayout]:
+    frame = QFrame()
+    frame.setObjectName("card")
+    lay = QVBoxLayout(frame)
+    lay.setContentsMargins(20, 18, 20, 18)
+    lay.setSpacing(12)
+    return frame, lay
+
+
+def _scan_project_partitions(project_root: Path) -> list[dict]:
+    rows: list[dict] = []
+    for part in detect_mio_partitions(project_root):
+        p_root = project_root / part
+        apk_count = 0
+        jar_count = 0
+        apex_count = 0
+        oat_count = 0
+        for dirpath, _dirnames, filenames in os.walk(p_root, followlinks=False):
+            in_oat = "oat" in Path(dirpath).parts
+            for fname in filenames:
+                suf = Path(fname).suffix.lower()
+                if suf == ".apk":
+                    apk_count += 1
+                elif suf == ".jar":
+                    jar_count += 1
+                elif suf in (".apex", ".capex"):
+                    apex_count += 1
+                elif in_oat and suf in (".odex", ".vdex", ".art"):
+                    oat_count += 1
+        rows.append(
+            {
+                "name": part,
+                "fs_type": detect_partition_fs_type(project_root, part),
+                "apk": apk_count,
+                "jar": jar_count,
+                "apex": apex_count,
+                "oat": oat_count,
+            }
+        )
+    return rows
+
+
+class SyncProjectWorker(QThread):
+    done = Signal(bool, object, str)
+
+    def __init__(self, project_root: Path) -> None:
+        super().__init__()
+        self.project_root = project_root
+
+    def run(self) -> None:
+        try:
+            rows = _scan_project_partitions(self.project_root)
+            self.done.emit(True, rows, "")
+        except Exception as exc:
+            self.done.emit(False, [], str(exc))
+
+
+class VerifyWorker(QThread):
+    done = Signal(bool, object, str)
+
+    def __init__(self, project_root: Path, keep_oem: bool = True) -> None:
+        super().__init__()
+        self.project_root = project_root
+        self.keep_oem = keep_oem
+
+    def run(self) -> None:
+        try:
+            parts, macs, _rules, graph, apex_count = scan_trust_graph(
+                self.project_root,
+                _default_sign_cfg(workers=4, page_align_16k=True),
+                keep_oem_untouched=self.keep_oem,
+            )
+            payload = {
+                "partitions": parts,
+                "mac_files": [str(p.relative_to(self.project_root)) for p in macs],
+                "apex_count": apex_count,
+                "role_counts": dict(graph.role_counts),
+                "shared_uid_groups": {k: len(v) for k, v in graph.shared_uid_groups.items()},
+                "split_shared_uids": list(graph.split_shared_uids),
+                "broken_sig_perm_links": list(graph.broken_sig_perm_links),
+                "nodes_total": len(graph.nodes),
+            }
+            self.done.emit(True, payload, "")
+        except Exception as exc:
+            self.done.emit(False, {}, str(exc))
+
+
+class KeygenWorker(QThread):
+    done = Signal(bool, object, str)
+
+    def __init__(
+        self,
+        out_file: Path,
+        name: str,
+        mode: str,
+        algorithm: str,
+        common_name: str,
+        validity_days: int,
+    ) -> None:
+        super().__init__()
+        self.out_file = out_file
+        self.name = name
+        self.mode = mode
+        self.algorithm = algorithm
+        self.common_name = common_name
+        self.validity_days = validity_days
+
+    def run(self) -> None:
+        try:
+            bundle = generate_key_bundle(
+                self.out_file,
+                name=self.name,
+                mode=self.mode,
+                algorithm=self.algorithm,
+                common_name=self.common_name,
+                validity_days=self.validity_days,
+            )
+            final_path = self.out_file if self.out_file.suffix == ".key" else self.out_file.with_suffix(".key")
+            self.done.emit(True, {"path": str(final_path), "bundle": bundle}, "")
+        except Exception as exc:
+            self.done.emit(False, {}, str(exc))
+
+
 class PipelineWorker(QThread):
     log_line = Signal(str)
-    finished_ok = Signal(bool, str)
+    done = Signal(bool, str, str)
 
     def __init__(
         self,
         project: Path,
-        keys_dir: Path,
+        keys_source: Path | None,
         output_mode: str,
         output_project: Path | None,
         art_mode: str,
@@ -2279,11 +2865,10 @@ class PipelineWorker(QThread):
         page_align_16k: bool,
         workers: int,
         dry_run: bool,
-        backup: bool,
     ) -> None:
         super().__init__()
         self.project = project
-        self.keys_dir = keys_dir
+        self.keys_source = keys_source
         self.output_mode = output_mode
         self.output_project = output_project
         self.art_mode = art_mode
@@ -2292,13 +2877,12 @@ class PipelineWorker(QThread):
         self.page_align_16k = page_align_16k
         self.workers = workers
         self.dry_run = dry_run
-        self.backup = backup
 
     def run(self) -> None:
         try:
             summary = run_full_pipeline(
                 self.project,
-                self.keys_dir,
+                self.keys_source,
                 _default_sign_cfg(workers=self.workers, page_align_16k=self.page_align_16k),
                 ArtOptions(mode=self.art_mode),
                 output_mode=self.output_mode,
@@ -2306,358 +2890,696 @@ class PipelineWorker(QThread):
                 preserve_per_role=self.preserve_per_role,
                 keep_oem_untouched=self.keep_oem_untouched,
                 dry_run=self.dry_run,
-                backup=self.backup,
+                backup=True,
                 log=self.log_line.emit,
             )
             if summary.errors:
-                self.finished_ok.emit(False, "\\n".join(summary.errors))
+                self.done.emit(False, "\\n".join(summary.errors), summary.working_project)
             else:
-                self.finished_ok.emit(
-                    True,
-                    f"Terminé ({summary.output_mode}) : {summary.signed_count} paquets · "
-                    f"symlinks={summary.symlinks_verified} · ART={summary.art_mode_used}.",
+                msg = (
+                    f"Terminé ({'Simulation' if self.dry_run else summary.output_mode}) : "
+                    f"{summary.signed_count} paquets · symlinks={summary.symlinks_verified} · ART={summary.art_mode_used}"
                 )
+                self.done.emit(True, msg, summary.working_project)
         except Exception as exc:
-            self.finished_ok.emit(False, str(exc))
+            self.done.emit(False, str(exc), "")
+
+
+class ArtWorker(QThread):
+    done = Signal(bool, object, str)
+
+    def __init__(self, project_root: Path, action: str, include_boot: bool) -> None:
+        super().__init__()
+        self.project_root = project_root
+        self.action = action
+        self.include_boot = include_boot
+
+    def run(self) -> None:
+        try:
+            if self.action == "scan":
+                env = discover_art_environment(self.project_root, ArtOptions())
+                self.done.emit(True, {"kind": "scan", "env": env}, "")
+            else:
+                res = run_art_maintenance(
+                    self.project_root,
+                    ArtOptions(mode="purge_safe" if self.action == "purge" else "rebuild_dex2oat"),
+                    action=self.action,
+                    include_boot_images=self.include_boot,
+                    sync_mio=True,
+                    backup=True,
+                )
+                self.done.emit(True, {"kind": self.action, "res": res}, "")
+        except Exception as exc:
+            self.done.emit(False, {}, str(exc))
 
 
 class MioSignWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
-        self.setWindowTitle("MioSign — Android 12–17, Miroir Mio-Kitchen & Graphe de Confiance")
-        self.resize(1040, 740)
-        self.worker: PipelineWorker | None = None
+        self.setWindowTitle("MioSign Studio")
+        self.resize(1120, 740)
+        self.setMinimumSize(900, 600)
+
+        self._active_project: Path | None = None
+        self._active_worker: QThread | None = None
+        self._last_bundle_path: str = ""
 
         root = QWidget()
-        layout = QVBoxLayout(root)
+        root_lay = QHBoxLayout(root)
+        root_lay.setContentsMargins(0, 0, 0, 0)
+        root_lay.setSpacing(0)
 
-        # Compositeur hybride multi-ROM (un sélecteur de dossier par partition)
-        hybrid_box = QGroupBox("Compositeur hybride multi-ROM (1 dossier par partition : ex. Davinci + Tucana)")
-        hybrid_layout = QVBoxLayout(hybrid_box)
-        self.hybrid_part_edits: dict[str, QLineEdit] = {}
-        for part_name, hint in (
-            ("system", "Portage (ex. davinci/system)"),
-            ("system_ext", "Portage (ex. davinci/system_ext)"),
-            ("product", "Portage (ex. davinci/product)"),
-            ("vendor", "Base hôte (ex. tucana/vendor)"),
-            ("odm", "Base hôte (ex. tucana/odm)"),
-            ("system_dlkm", "Optionnel (base hôte)"),
-            ("vendor_dlkm", "Optionnel (base hôte)"),
-        ):
-            r = QHBoxLayout()
-            edit = QLineEdit()
-            edit.setPlaceholderText(hint)
-            btn = QPushButton("Parcourir…")
-            btn.clicked.connect(lambda _checked=False, n=part_name: self._browse_partition(n))
-            lbl = QLabel(f"{part_name} :")
-            lbl.setMinimumWidth(96)
-            r.addWidget(lbl)
-            r.addWidget(edit, 1)
-            r.addWidget(btn)
-            hybrid_layout.addLayout(r)
-            self.hybrid_part_edits[part_name] = edit
+        # Barre latérale (4 onglets : Accueil, Key Maker, Signer, Cache ART)
+        sidebar = QFrame()
+        sidebar.setObjectName("sidebar")
+        sidebar.setFixedWidth(210)
+        side_lay = QVBoxLayout(sidebar)
+        side_lay.setContentsMargins(14, 18, 14, 16)
+        side_lay.setSpacing(6)
 
-        row_base = QHBoxLayout()
-        self.hybrid_base_edit = QLineEdit()
-        self.hybrid_base_edit.setPlaceholderText("Projet hôte (ex. tucana) pour copier boot.img/dtbo.img/config/…")
-        btn_base = QPushButton("Base hôte…")
-        btn_base.clicked.connect(self._browse_hybrid_base)
-        self.hybrid_out_edit = QLineEdit()
-        self.hybrid_out_edit.setPlaceholderText("Dossier du nouveau projet hybride Mio-Kitchen…")
-        btn_hout = QPushButton("Sortie hybride…")
-        btn_hout.clicked.connect(self._browse_hybrid_out)
-        btn_compose = QPushButton("Assembler projet hybride")
-        btn_compose.clicked.connect(self._compose_hybrid)
-        row_base.addWidget(self.hybrid_base_edit, 1)
-        row_base.addWidget(btn_base)
-        row_base.addWidget(self.hybrid_out_edit, 1)
-        row_base.addWidget(btn_hout)
-        row_base.addWidget(btn_compose)
-        hybrid_layout.addLayout(row_base)
-        layout.addWidget(hybrid_box)
+        brand = QLabel("MioSign Studio")
+        brand.setObjectName("brandTitle")
+        side_lay.addWidget(brand)
+        sub_brand = QLabel("ROM Resigner · sans vbmeta")
+        sub_brand.setObjectName("muted")
+        side_lay.addWidget(sub_brand)
+        side_lay.addSpacing(14)
 
-        row_proj = QHBoxLayout()
-        self.proj_edit = QLineEdit()
-        self.proj_edit.setPlaceholderText("Dossier du projet Mio-Kitchen source unpacké…")
-        btn_browse_proj = QPushButton("Parcourir projet…")
-        btn_browse_proj.clicked.connect(self._browse_project)
-        row_proj.addWidget(QLabel("Projet source :"))
-        row_proj.addWidget(self.proj_edit, 1)
-        row_proj.addWidget(btn_browse_proj)
-        layout.addLayout(row_proj)
+        self.nav_group = QButtonGroup(self)
+        self.nav_group.setExclusive(True)
+        self.nav_buttons: list[QPushButton] = []
+        for idx, label in enumerate(("Accueil", "Key Maker", "Signer", "Cache ART")):
+            btn = QPushButton(label)
+            btn.setObjectName("navBtn")
+            btn.setCheckable(True)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            if idx == 0:
+                btn.setChecked(True)
+            btn.clicked.connect(lambda _c=False, i=idx, lbl=label: self._switch_tab(i, lbl))
+            self.nav_group.addButton(btn, idx)
+            self.nav_buttons.append(btn)
+            side_lay.addWidget(btn)
 
-        row_mode = QHBoxLayout()
-        self.mode_combo = QComboBox()
-        self.mode_combo.addItem("Mode miroir (nouveau projet Mio-Kitchen recommandé)", "mirror")
-        self.mode_combo.addItem("Sur place (sauvegarde config/ obligatoire)", "in_place")
-        self.out_edit = QLineEdit()
-        self.out_edit.setPlaceholderText("Dossier miroir (par défaut : <source>_miosign)…")
-        btn_browse_out = QPushButton("Destination…")
-        btn_browse_out.clicked.connect(self._browse_out)
-        row_mode.addWidget(QLabel("Sortie :"))
-        row_mode.addWidget(self.mode_combo)
-        row_mode.addWidget(self.out_edit, 1)
-        row_mode.addWidget(btn_browse_out)
-        layout.addLayout(row_mode)
+        side_lay.addStretch(1)
+        self.sidebar_status = QLabel("Aucun projet sélectionné")
+        self.sidebar_status.setObjectName("muted")
+        self.sidebar_status.setWordWrap(True)
+        side_lay.addWidget(self.sidebar_status)
+        root_lay.addWidget(sidebar)
 
-        row_keys = QHBoxLayout()
-        self.keys_edit = QLineEdit()
-        self.keys_edit.setPlaceholderText("Dossier des clés par rôle (.pk8 / .x509.pem)…")
-        btn_browse_keys = QPushButton("Parcourir clés…")
-        btn_browse_keys.clicked.connect(self._browse_keys)
-        btn_gen_keys = QPushButton("Générer clés par rôle…")
-        btn_gen_keys.clicked.connect(self._generate_keys)
-        row_keys.addWidget(QLabel("Dossier clés :"))
-        row_keys.addWidget(self.keys_edit, 1)
-        row_keys.addWidget(btn_browse_keys)
-        row_keys.addWidget(btn_gen_keys)
-        layout.addLayout(row_keys)
+        # Zone principale
+        right = QWidget()
+        right.setObjectName("contentArea")
+        right_lay = QVBoxLayout(right)
+        right_lay.setContentsMargins(0, 0, 0, 0)
+        right_lay.setSpacing(0)
 
-        row_opts = QHBoxLayout()
-        self.art_combo = QComboBox()
-        self.art_combo.addItem("purge_safe (boot sûr recommandé)", "purge_safe")
-        self.art_combo.addItem("rebuild_dex2oat (avancé)", "rebuild_dex2oat")
-        self.chk_per_role = QCheckBox("Clés par rôle strictes")
-        self.chk_per_role.setChecked(True)
-        self.chk_keep_oem = QCheckBox("Protéger OEM/GMS")
-        self.chk_keep_oem.setChecked(True)
-        self.chk_16k = QCheckBox("Alignement 16 Ko")
-        self.chk_16k.setChecked(True)
-        self.chk_backup = QCheckBox("Backup config/")
-        self.chk_backup.setChecked(True)
-        self.spin_workers = QSpinBox()
-        self.spin_workers.setRange(1, 16)
-        self.spin_workers.setValue(4)
-        row_opts.addWidget(QLabel("ART :"))
-        row_opts.addWidget(self.art_combo)
-        row_opts.addWidget(self.chk_per_role)
-        row_opts.addWidget(self.chk_keep_oem)
-        row_opts.addWidget(self.chk_16k)
-        row_opts.addWidget(self.chk_backup)
-        row_opts.addWidget(QLabel("Workers :"))
-        row_opts.addWidget(self.spin_workers)
-        row_opts.addStretch(1)
-        layout.addLayout(row_opts)
+        topbar = QFrame()
+        topbar.setObjectName("topBar")
+        topbar.setFixedHeight(56)
+        top_lay = QHBoxLayout(topbar)
+        top_lay.setContentsMargins(24, 0, 24, 0)
+        self.breadcrumb = QLabel("MioSign  /  Accueil")
+        self.breadcrumb.setObjectName("breadcrumb")
+        top_lay.addWidget(self.breadcrumb)
+        top_lay.addStretch(1)
+        self.busy_bar = QProgressBar()
+        self.busy_bar.setFixedWidth(160)
+        self.busy_bar.setRange(0, 1)
+        self.busy_bar.setValue(0)
+        self.busy_bar.setTextVisible(False)
+        self.busy_bar.setVisible(False)
+        top_lay.addWidget(self.busy_bar)
+        right_lay.addWidget(topbar)
 
-        row_actions = QHBoxLayout()
-        self.btn_trust = QPushButton("Analyser graphe de confiance")
-        self.btn_trust.clicked.connect(self._scan_trust)
-        self.btn_scan_art = QPushButton("Scanner ART")
-        self.btn_scan_art.clicked.connect(self._scan_art)
-        self.btn_dry = QPushButton("Simulation (Dry-Run)")
-        self.btn_dry.clicked.connect(lambda: self._run_pipeline(dry_run=True))
-        self.btn_run = QPushButton("Lancer le miroir + resignature")
-        self.btn_run.clicked.connect(lambda: self._run_pipeline(dry_run=False))
-        self.btn_sync = QPushButton("Sync Mio-Kitchen seul")
-        self.btn_sync.clicked.connect(self._sync_only)
-        row_actions.addWidget(self.btn_trust)
-        row_actions.addWidget(self.btn_scan_art)
-        row_actions.addWidget(self.btn_dry)
-        row_actions.addWidget(self.btn_run)
-        row_actions.addWidget(self.btn_sync)
-        layout.addLayout(row_actions)
+        self.stack = QStackedWidget()
+        self.stack.addWidget(self._build_home_page())
+        self.stack.addWidget(self._build_keymaker_page())
+        self.stack.addWidget(self._build_signer_page())
+        self.stack.addWidget(self._build_art_page())
+        right_lay.addWidget(self.stack, 1)
 
-        self.progress = QProgressBar()
-        self.progress.setRange(0, 1)
-        self.progress.setValue(0)
-        layout.addWidget(self.progress)
+        root_lay.addWidget(right, 1)
+        self.setCentralWidget(root)
 
-        self.log = QTextEdit()
-        self.log.setReadOnly(True)
-        layout.addWidget(self.log, 1)
-
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setWidget(root)
-        self.setCentralWidget(scroll)
-
-        self._load_local_defaults()
-
-    def _load_local_defaults(self) -> None:
-        cfg_file = Path("miosign.config.json")
-        if not cfg_file.is_file():
-            return
-        try:
-            data = json.loads(cfg_file.read_text(encoding="utf-8"))
-            ks = data.get("keystore", {})
-            self.chk_per_role.setChecked(bool(ks.get("preservePerRoleKeys", True)))
-            self.chk_keep_oem.setChecked(bool(ks.get("keepOemUntouched", True)))
-            self.chk_16k.setChecked(bool(ks.get("pageAlign16k", True)))
-            self.chk_backup.setChecked(bool(ks.get("backupConfigBeforeSync", True)))
-            self.spin_workers.setValue(max(1, min(16, int(ks.get("workers", 4)))))
-            mode = ks.get("outputMode", "mirror")
-            idx = self.mode_combo.findData(mode)
-            if idx >= 0:
-                self.mode_combo.setCurrentIndex(idx)
-            art_mode = data.get("art", {}).get("mode", "purge_safe")
-            aidx = self.art_combo.findData(art_mode)
-            if aidx >= 0:
-                self.art_combo.setCurrentIndex(aidx)
-            hyb = data.get("hybridMix", {})
-            if hyb:
-                self.hybrid_base_edit.setText(str(hyb.get("baseProjectPath", "")))
-                self.hybrid_out_edit.setText(str(hyb.get("outputProjectPath", "")))
-                for p_name, p_val in hyb.get("partitionSources", {}).items():
-                    if p_name in self.hybrid_part_edits and p_val:
-                        self.hybrid_part_edits[p_name].setText(str(p_val))
-            self.log.append("[CONFIG] Préférences chargées depuis miosign.config.json")
-        except Exception as exc:
-            self.log.append(f"[CONFIG] Impossible de lire miosign.config.json : {exc}")
-
-    def _browse_partition(self, part_name: str) -> None:
-        d = QFileDialog.getExistingDirectory(self, f"Choisir le dossier de la partition {part_name}")
-        if d:
-            self.hybrid_part_edits[part_name].setText(d)
-
-    def _browse_hybrid_base(self) -> None:
-        d = QFileDialog.getExistingDirectory(self, "Choisir le projet Mio-Kitchen hôte (ex. tucana)")
-        if d:
-            self.hybrid_base_edit.setText(d)
-
-    def _browse_hybrid_out(self) -> None:
-        d = QFileDialog.getExistingDirectory(self, "Choisir le dossier de sortie du projet hybride")
-        if d:
-            self.hybrid_out_edit.setText(d)
-
-    def _compose_hybrid(self) -> None:
-        out_raw = self.hybrid_out_edit.text().strip()
-        if not out_raw:
-            QMessageBox.warning(self, "Sortie manquante", "Choisis un dossier de sortie pour le projet hybride.")
-            return
-        sources = {
-            name: Path(edit.text().strip())
-            for name, edit in self.hybrid_part_edits.items()
-            if edit.text().strip()
-        }
-        base_raw = self.hybrid_base_edit.text().strip()
-        base_path = Path(base_raw) if base_raw else None
-        try:
-            manifest = assemble_hybrid_mio_project(sources, Path(out_raw), base_project=base_path, overwrite=False)
-            self.proj_edit.setText(str(manifest["dest_project"]))
-            self.out_edit.setText(f"{manifest['dest_project']}_miosign")
-            self.log.append(
-                f"[HYBRIDE] Assemblé : {manifest['dest_project']} · partitions={list(manifest['partitions'].keys())} · "
-                f"symlinks={manifest['symlinks_verified']}"
-            )
-        except Exception as exc:
-            QMessageBox.warning(self, "Erreur d'assemblage hybride", str(exc))
-
-    def _browse_project(self) -> None:
-        d = QFileDialog.getExistingDirectory(self, "Choisir un projet Mio-Kitchen source")
-        if d:
-            self.proj_edit.setText(d)
-            if not self.out_edit.text().strip():
-                self.out_edit.setText(f"{d}_miosign")
-
-    def _browse_out(self) -> None:
-        d = QFileDialog.getExistingDirectory(self, "Choisir le dossier du projet miroir")
-        if d:
-            self.out_edit.setText(d)
-
-    def _browse_keys(self) -> None:
-        d = QFileDialog.getExistingDirectory(self, "Choisir le dossier de clés")
-        if d:
-            self.keys_edit.setText(d)
-
-    def _generate_keys(self) -> None:
-        d = QFileDialog.getExistingDirectory(self, "Dossier de destination des clés")
-        if not d:
-            return
-        pairs = generate_full_keyset(Path(d))
-        self.keys_edit.setText(d)
-        self.log.append(f"{len(pairs)} paires par rôle générées dans {d} (permissions 0600 sur .pk8).")
-
-    def _scan_trust(self) -> None:
-        path = Path(self.proj_edit.text().strip())
-        if not path.is_dir():
-            QMessageBox.warning(self, "Projet invalide", "Sélectionne d'abord un projet Mio-Kitchen.")
-            return
-        parts, macs, _rules, graph, apex_count = scan_trust_graph(
-            path,
-            _default_sign_cfg(workers=self.spin_workers.value(), page_align_16k=self.chk_16k.isChecked()),
-            keep_oem_untouched=self.chk_keep_oem.isChecked(),
-        )
-        self.log.append(
-            f"[TRUST-GRAPH] Partitions={parts} · mac={len(macs)} · APEX={apex_count} · "
-            f"rôles={graph.role_counts} · conflits sharedUserId={len(graph.split_shared_uids)}"
-        )
-
-    def _scan_art(self) -> None:
-        path = Path(self.proj_edit.text().strip())
-        if not path.is_dir():
-            QMessageBox.warning(self, "Projet invalide", "Sélectionne d'abord un projet Mio-Kitchen.")
-            return
-        env = discover_art_environment(path, ArtOptions())
-        self.log.append(
-            f"[SCAN ART] root={env.android_root} · SDK={env.api_level or '?'} ({env.instruction_set}) · "
-            f"boot={len(env.boot_images)} · classpaths={len(env.classpath_files)} · oat={env.oat_files_count}"
-        )
+    def _switch_tab(self, idx: int, label: str) -> None:
+        self.stack.setCurrentIndex(idx)
+        self.breadcrumb.setText(f"MioSign  /  {label}")
+        if idx == 2:
+            self._refresh_signer_header()
 
     def _set_busy(self, busy: bool) -> None:
-        self.btn_trust.setEnabled(not busy)
-        self.btn_scan_art.setEnabled(not busy)
-        self.btn_dry.setEnabled(not busy)
-        self.btn_run.setEnabled(not busy)
-        self.btn_sync.setEnabled(not busy)
-        self.progress.setRange(0, 0 if busy else 1)
-        if not busy:
-            self.progress.setValue(1)
+        self.busy_bar.setVisible(busy)
+        self.busy_bar.setRange(0, 0 if busy else 1)
+        for btn in (
+            self.btn_sync_proj,
+            self.btn_verify,
+            self.btn_gen_key,
+            self.btn_open_key,
+            self.btn_dry_run,
+            self.btn_sign_run,
+            self.btn_art_scan,
+            self.btn_art_purge,
+            self.btn_art_rebuild,
+        ):
+            btn.setEnabled(not busy)
 
-    def _run_pipeline(self, *, dry_run: bool) -> None:
-        project = Path(self.proj_edit.text().strip())
-        keys_dir = Path(self.keys_edit.text().strip())
-        if not project.is_dir():
-            QMessageBox.warning(self, "Projet invalide", "Sélectionne un projet Mio-Kitchen unpacké.")
+    # ------------------------------------------------------------------ ACCUEIL
+    def _build_home_page(self) -> QWidget:
+        page = QWidget()
+        page.setObjectName("contentArea")
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(24, 22, 24, 22)
+        lay.setSpacing(16)
+
+        title = QLabel("Accueil")
+        title.setObjectName("pageTitle")
+        lay.addWidget(title)
+        desc = QLabel("Sélectionne un projet Mio-Kitchen unpacké pour synchroniser les partitions et vérifier la chaîne de confiance.")
+        desc.setObjectName("muted")
+        lay.addWidget(desc)
+
+        card_proj, c_lay = _make_card()
+        lbl_p = QLabel("Projet Mio-Kitchen")
+        lbl_p.setObjectName("sectionTitle")
+        c_lay.addWidget(lbl_p)
+        row = QHBoxLayout()
+        row.setSpacing(10)
+        self.home_proj_edit = QLineEdit()
+        self.home_proj_edit.setPlaceholderText("/chemin/vers/projet_mio_kitchen")
+        btn_browse = QPushButton("Parcourir…")
+        btn_browse.clicked.connect(self._browse_home_project)
+        self.btn_sync_proj = QPushButton("Synchroniser")
+        self.btn_sync_proj.clicked.connect(self._start_sync_project)
+        self.btn_verify = QPushButton("VERIFY")
+        self.btn_verify.setObjectName("primaryBtn")
+        self.btn_verify.clicked.connect(self._start_verify)
+        row.addWidget(self.home_proj_edit, 1)
+        row.addWidget(btn_browse)
+        row.addWidget(self.btn_sync_proj)
+        row.addWidget(self.btn_verify)
+        c_lay.addLayout(row)
+        lay.addWidget(card_proj)
+
+        card_parts, cp_lay = _make_card()
+        lbl_pt = QLabel("Partitions unpackées détectées")
+        lbl_pt.setObjectName("sectionTitle")
+        cp_lay.addWidget(lbl_pt)
+        self.part_table = QTableWidget(0, 6)
+        self.part_table.setHorizontalHeaderLabels(["Partition", "FS", "APK", "JAR", "APEX", "Cache oat/"])
+        self.part_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.part_table.verticalHeader().setVisible(False)
+        self.part_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.part_table.setMinimumHeight(180)
+        cp_lay.addWidget(self.part_table)
+        lay.addWidget(card_parts, 1)
+
+        card_ver, cv_lay = _make_card()
+        lbl_vt = QLabel("Résultat VERIFY — Chaîne de confiance détectée")
+        lbl_vt.setObjectName("sectionTitle")
+        cv_lay.addWidget(lbl_vt)
+        self.verify_summary = QLabel("Clique sur VERIFY pour analyser les clés, rôles, sharedUserId et mac_permissions.xml.")
+        self.verify_summary.setObjectName("muted")
+        self.verify_summary.setWordWrap(True)
+        cv_lay.addWidget(self.verify_summary)
+        self.verify_table = QTableWidget(0, 2)
+        self.verify_table.setHorizontalHeaderLabels(["Rôle / Groupe détecté", "Détail / Paquets"])
+        self.verify_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.verify_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.verify_table.verticalHeader().setVisible(False)
+        self.verify_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.verify_table.setMinimumHeight(170)
+        cv_lay.addWidget(self.verify_table)
+        lay.addWidget(card_ver, 1)
+        return page
+
+    def _browse_home_project(self) -> None:
+        chosen = QFileDialog.getExistingDirectory(self, "Sélectionner un projet Mio-Kitchen")
+        if chosen:
+            self.home_proj_edit.setText(chosen)
+            self._start_sync_project()
+
+    def _start_sync_project(self) -> None:
+        proj = _valid_dir(self.home_proj_edit.text())
+        if proj is None:
+            QMessageBox.warning(self, "Dossier introuvable", "Sélectionne un dossier de projet Mio-Kitchen valide.")
             return
-        if not keys_dir.is_dir():
-            QMessageBox.warning(self, "Clés manquantes", "Sélectionne ou génère un dossier de clés.")
-            return
-        out_raw = self.out_edit.text().strip()
-        out_path = Path(out_raw) if out_raw else None
+        self._active_project = proj
+        self.sidebar_status.setText(f"Projet : {proj.name}")
+        if not self.art_proj_edit.text().strip():
+            self.art_proj_edit.setText(str(proj.with_name(f"{proj.name}_miosign")))
         self._set_busy(True)
-        mode = str(self.mode_combo.currentData())
-        self.log.append(f"--- Lancement ({'Dry-Run' if dry_run else mode}) ---")
-        self.worker = PipelineWorker(
-            project,
-            keys_dir,
-            mode,
-            out_path,
-            str(self.art_combo.currentData()),
-            self.chk_per_role.isChecked(),
-            self.chk_keep_oem.isChecked(),
-            self.chk_16k.isChecked(),
-            self.spin_workers.value(),
-            dry_run,
-            self.chk_backup.isChecked(),
-        )
-        self.worker.log_line.connect(self.log.append)
-        self.worker.finished_ok.connect(self._on_finished)
-        self.worker.start()
+        worker = SyncProjectWorker(proj)
+        self._active_worker = worker
+        worker.done.connect(self._on_sync_done)
+        worker.start()
 
-    def _on_finished(self, ok: bool, message: str) -> None:
+    def _on_sync_done(self, ok: bool, rows: list, err: str) -> None:
         self._set_busy(False)
-        if ok:
-            self.log.append(f"[OK] {message}")
-            QMessageBox.information(self, "MioSign terminé", message)
-        else:
-            self.log.append(f"[ERREUR] {message}")
-            QMessageBox.warning(self, "Exécution stoppée", message)
+        if not ok:
+            QMessageBox.warning(self, "Erreur de synchronisation", err)
+            return
+        self.part_table.setRowCount(len(rows))
+        for i, row in enumerate(rows):
+            for c, val in enumerate((row["name"], row["fs_type"], row["apk"], row["jar"], row["apex"], row["oat"])):
+                item = QTableWidgetItem(str(val))
+                if c >= 2:
+                    item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                self.part_table.setItem(i, c, item)
+        self._refresh_signer_header()
 
-    def _sync_only(self) -> None:
-        path = Path(self.proj_edit.text().strip())
+    def _start_verify(self) -> None:
+        proj = _valid_dir(self.home_proj_edit.text())
+        if proj is None:
+            QMessageBox.warning(self, "Dossier introuvable", "Sélectionne d'abord un projet Mio-Kitchen valide.")
+            return
+        self._active_project = proj
+        self.sidebar_status.setText(f"Projet : {proj.name}")
+        self.verify_summary.setText("Analyse en cours (certificats, sharedUserId, mac_permissions.xml)…")
+        self._set_busy(True)
+        worker = VerifyWorker(proj, keep_oem=self.sign_keep_oem.isChecked())
+        self._active_worker = worker
+        worker.done.connect(self._on_verify_done)
+        worker.start()
+
+    def _on_verify_done(self, ok: bool, data: dict, err: str) -> None:
+        self._set_busy(False)
+        if not ok:
+            self.verify_summary.setText(f"Erreur : {err}")
+            QMessageBox.warning(self, "Erreur VERIFY", err)
+            return
+        parts = ", ".join(data.get("partitions", [])) or "aucune"
+        mac_n = len(data.get("mac_files", []))
+        conflicts = len(data.get("split_shared_uids", []))
+        apex_n = data.get("apex_count", 0)
+        self.verify_summary.setText(
+            f"Partitions : {parts}  ·  Paquets : {data.get('nodes_total', 0)}  ·  "
+            f"mac_permissions : {mac_n}  ·  APEX protégés : {apex_n}  ·  "
+            f"Conflits sharedUserId : {conflicts}  ·  vbmeta : non modifié"
+        )
+        entries: list[tuple[str, str]] = []
+        for role, count in sorted(data.get("role_counts", {}).items()):
+            entries.append((f"Rôle : {role}", f"{count} paquet(s)"))
+        for uid, count in sorted(data.get("shared_uid_groups", {}).items()):
+            entries.append((f"sharedUserId : {uid}", f"{count} paquet(s) liés"))
+        for conflict in data.get("split_shared_uids", []):
+            entries.append(("ALERTE conflit UID", str(conflict)))
+        for link in data.get("broken_sig_perm_links", [])[:10]:
+            entries.append(("ALERTE permission signature", str(link)))
+        self.verify_table.setRowCount(len(entries))
+        for i, (k, v) in enumerate(entries):
+            self.verify_table.setItem(i, 0, QTableWidgetItem(k))
+            self.verify_table.setItem(i, 1, QTableWidgetItem(v))
+
+    # ------------------------------------------------------------------ KEY MAKER
+    def _build_keymaker_page(self) -> QWidget:
+        page = QWidget()
+        page.setObjectName("contentArea")
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(24, 22, 24, 22)
+        lay.setSpacing(16)
+
+        title = QLabel("Key Maker")
+        title.setObjectName("pageTitle")
+        lay.addWidget(title)
+        desc = QLabel("Crée ou inspecte un fichier .key réutilisable sans mot de passe (compatible Web Studio et Ubuntu).")
+        desc.setObjectName("muted")
+        lay.addWidget(desc)
+
+        card_gen, cg_lay = _make_card()
+        lbl_g = QLabel("Créer un nouveau fichier .key")
+        lbl_g.setObjectName("sectionTitle")
+        cg_lay.addWidget(lbl_g)
+        form = QFormLayout()
+        form.setSpacing(10)
+        self.km_name = QLineEdit("miosign_keys")
+        self.km_mode = QComboBox()
+        self.km_mode.addItem("Trousseau par rôle (8 clés distinctes recommandé)", "role_set")
+        self.km_mode.addItem("Clé unique partagée", "single")
+        self.km_algo = QComboBox()
+        self.km_algo.addItem("RSA-4096 (recommandé)", "RSA-4096")
+        self.km_algo.addItem("RSA-2048", "RSA-2048")
+        self.km_algo.addItem("EC-P256", "EC-P256")
+        self.km_cn = QLineEdit("MioSign Local")
+        self.km_days = QSpinBox()
+        self.km_days.setRange(365, 18250)
+        self.km_days.setValue(9125)
+        form.addRow("Nom du fichier :", self.km_name)
+        form.addRow("Structure :", self.km_mode)
+        form.addRow("Algorithme :", self.km_algo)
+        form.addRow("Common Name (CN) :", self.km_cn)
+        form.addRow("Validité (jours) :", self.km_days)
+        cg_lay.addLayout(form)
+
+        row_btn = QHBoxLayout()
+        self.btn_gen_key = QPushButton("Générer et enregistrer .key")
+        self.btn_gen_key.setObjectName("primaryBtn")
+        self.btn_gen_key.clicked.connect(self._start_keygen)
+        self.btn_open_key = QPushButton("Inspecter un .key existant…")
+        self.btn_open_key.clicked.connect(self._inspect_existing_key)
+        row_btn.addWidget(self.btn_gen_key)
+        row_btn.addWidget(self.btn_open_key)
+        row_btn.addStretch(1)
+        cg_lay.addLayout(row_btn)
+        lay.addWidget(card_gen)
+
+        card_info, ci_lay = _make_card()
+        lbl_i = QLabel("Fichier .key actif (aucun mot de passe requis)")
+        lbl_i.setObjectName("sectionTitle")
+        ci_lay.addWidget(lbl_i)
+        self.km_status = QLabel("Aucun fichier .key chargé.")
+        self.km_status.setObjectName("muted")
+        self.km_status.setWordWrap(True)
+        ci_lay.addWidget(self.km_status)
+        self.km_table = QTableWidget(0, 2)
+        self.km_table.setHorizontalHeaderLabels(["Rôle Android", "Empreinte SHA-256"])
+        self.km_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.km_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.km_table.verticalHeader().setVisible(False)
+        self.km_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        ci_lay.addWidget(self.km_table)
+        lay.addWidget(card_info, 1)
+        return page
+
+    def _display_bundle(self, path_str: str, bundle: dict) -> None:
+        self._last_bundle_path = path_str
+        self.sign_key_edit.setText(path_str)
+        self.km_status.setText(
+            f"{path_str}  ·  mode={bundle.get('mode')}  ·  algo={bundle.get('algorithm')}  ·  CN={bundle.get('subjectCn')}"
+        )
+        keys = bundle.get("keys", {})
+        self.km_table.setRowCount(len(keys))
+        mono = QFont("monospace", 10)
+        for i, (role, entry) in enumerate(keys.items()):
+            self.km_table.setItem(i, 0, QTableWidgetItem(role))
+            fp_item = QTableWidgetItem(str(entry.get("sha256", "")))
+            fp_item.setFont(mono)
+            self.km_table.setItem(i, 1, fp_item)
+
+    def _start_keygen(self) -> None:
+        default_name = (self.km_name.text().strip() or "miosign_keys")
+        if not default_name.endswith(".key"):
+            default_name = f"{default_name}.key"
+        save_path, _ = QFileDialog.getSaveFileName(self, "Enregistrer le fichier .key", default_name, "Clé MioSign (*.key)")
+        if not save_path:
+            return
+        self._set_busy(True)
+        worker = KeygenWorker(
+            Path(save_path),
+            name=self.km_name.text().strip() or "miosign_keys",
+            mode=str(self.km_mode.currentData()),
+            algorithm=str(self.km_algo.currentData()),
+            common_name=self.km_cn.text().strip() or "MioSign Local",
+            validity_days=int(self.km_days.value()),
+        )
+        self._active_worker = worker
+        worker.done.connect(self._on_keygen_done)
+        worker.start()
+
+    def _on_keygen_done(self, ok: bool, payload: dict, err: str) -> None:
+        self._set_busy(False)
+        if not ok:
+            QMessageBox.warning(self, "Erreur Key Maker", err)
+            return
+        self._display_bundle(payload["path"], payload["bundle"])
+        QMessageBox.information(self, "Clé créée", f"Fichier .key prêt à l'emploi (sans mot de passe) :\\n{payload['path']}")
+
+    def _inspect_existing_key(self) -> None:
+        path_str, _ = QFileDialog.getOpenFileName(self, "Ouvrir un fichier .key", "", "Clé MioSign (*.key)")
+        if not path_str:
+            return
         try:
-            parts = detect_mio_partitions(path)
-            for p in parts:
-                rep = synchronize_partition(path, p, backup=self.chk_backup.isChecked(), dry_run=False)
-                self.log.append(
-                    f"[SYNC {p} ({rep.fs_type})] symlinks={rep.preserved_symlinks} (backup={rep.backup_dir or 'aucune'})"
-                )
+            bundle = inspect_key_bundle(Path(path_str))
+            self._display_bundle(path_str, bundle)
         except Exception as exc:
-            QMessageBox.warning(self, "Erreur de synchronisation", str(exc))
+            QMessageBox.warning(self, "Fichier .key invalide", str(exc))
+
+    # ------------------------------------------------------------------ SIGNER
+    def _build_signer_page(self) -> QWidget:
+        page = QWidget()
+        page.setObjectName("contentArea")
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(24, 22, 24, 22)
+        lay.setSpacing(16)
+
+        title = QLabel("Signer")
+        title.setObjectName("pageTitle")
+        lay.addWidget(title)
+        self.sign_project_label = QLabel("Projet actif : aucun (sélectionne-le dans Accueil)")
+        self.sign_project_label.setObjectName("muted")
+        lay.addWidget(self.sign_project_label)
+
+        card_opts, co_lay = _make_card()
+        form = QFormLayout()
+        form.setSpacing(10)
+
+        self.sign_key_source = QComboBox()
+        self.sign_key_source.addItem("Importer un fichier .key (sans mot de passe)", "import")
+        self.sign_key_source.addItem("Générer un nouveau trousseau par rôle (.key)", "new_role")
+        self.sign_key_source.addItem("Clés aléatoires éphémères", "random")
+        self.sign_key_source.currentIndexChanged.connect(self._toggle_key_row)
+        form.addRow("Source des clés :", self.sign_key_source)
+
+        key_row = QHBoxLayout()
+        self.sign_key_edit = QLineEdit()
+        self.sign_key_edit.setPlaceholderText("/chemin/vers/cles.key")
+        self.btn_browse_key = QPushButton("Parcourir .key…")
+        self.btn_browse_key.clicked.connect(self._browse_sign_key)
+        key_row.addWidget(self.sign_key_edit, 1)
+        key_row.addWidget(self.btn_browse_key)
+        self.key_row_widget = QWidget()
+        self.key_row_widget.setLayout(key_row)
+        form.addRow("Fichier .key :", self.key_row_widget)
+
+        self.sign_out_mode = QComboBox()
+        self.sign_out_mode.addItem("Projet miroir (<projet>_miosign — recommandé)", "mirror")
+        self.sign_out_mode.addItem("Sur place (sauvegarde config/)", "in_place")
+        form.addRow("Sortie :", self.sign_out_mode)
+
+        self.sign_art_mode = QComboBox()
+        self.sign_art_mode.addItem("purge_safe (supprimer les caches ART obsolètes)", "purge_safe")
+        self.sign_art_mode.addItem("rebuild_dex2oat (tenter la régénération)", "rebuild_dex2oat")
+        form.addRow("Cache ART auto :", self.sign_art_mode)
+
+        co_lay.addLayout(form)
+
+        checks_row = QHBoxLayout()
+        self.sign_keep_oem = QCheckBox("Protéger OEM / GMS")
+        self.sign_keep_oem.setChecked(True)
+        self.sign_align_16k = QCheckBox("Alignement 16 Ko")
+        self.sign_align_16k.setChecked(True)
+        self.sign_workers = QSpinBox()
+        self.sign_workers.setRange(1, 16)
+        self.sign_workers.setValue(4)
+        checks_row.addWidget(self.sign_keep_oem)
+        checks_row.addWidget(self.sign_align_16k)
+        checks_row.addStretch(1)
+        checks_row.addWidget(QLabel("Workers :"))
+        checks_row.addWidget(self.sign_workers)
+        co_lay.addLayout(checks_row)
+
+        act_row = QHBoxLayout()
+        self.btn_dry_run = QPushButton("Simulation (Dry-Run)")
+        self.btn_dry_run.clicked.connect(lambda: self._start_pipeline(dry_run=True))
+        self.btn_sign_run = QPushButton("Signer le projet")
+        self.btn_sign_run.setObjectName("primaryBtn")
+        self.btn_sign_run.clicked.connect(lambda: self._start_pipeline(dry_run=False))
+        act_row.addWidget(self.btn_dry_run)
+        act_row.addWidget(self.btn_sign_run)
+        act_row.addStretch(1)
+        co_lay.addLayout(act_row)
+        lay.addWidget(card_opts)
+
+        self.sign_log = QTextEdit()
+        self.sign_log.setObjectName("logBox")
+        self.sign_log.setReadOnly(True)
+        lay.addWidget(self.sign_log, 1)
+        return page
+
+    def _toggle_key_row(self) -> None:
+        self.key_row_widget.setVisible(self.sign_key_source.currentData() == "import")
+
+    def _refresh_signer_header(self) -> None:
+        if self._active_project is not None:
+            self.sign_project_label.setText(f"Projet actif : {self._active_project}  ·  vbmeta non modifié")
+        else:
+            self.sign_project_label.setText("Projet actif : aucun (sélectionne-le dans Accueil)")
+
+    def _browse_sign_key(self) -> None:
+        p, _ = QFileDialog.getOpenFileName(self, "Choisir un fichier .key", "", "Clé MioSign (*.key)")
+        if p:
+            self.sign_key_edit.setText(p)
+
+    def _start_pipeline(self, *, dry_run: bool) -> None:
+        proj = self._active_project or _valid_dir(self.home_proj_edit.text())
+        if proj is None:
+            QMessageBox.warning(self, "Projet manquant", "Sélectionne d'abord un projet Mio-Kitchen dans l'onglet Accueil.")
+            return
+        src_mode = str(self.sign_key_source.currentData())
+        keys_source: Path | None = None
+        preserve_per_role = True
+
+        if src_mode == "import":
+            raw_key = self.sign_key_edit.text().strip()
+            if not raw_key or not Path(raw_key).is_file():
+                QMessageBox.warning(self, "Fichier .key manquant", "Importe un fichier .key valide (sans mot de passe).")
+                return
+            try:
+                bundle = inspect_key_bundle(Path(raw_key))
+                preserve_per_role = bundle.get("mode", "role_set") != "single"
+            except Exception as exc:
+                QMessageBox.warning(self, "Fichier .key invalide", str(exc))
+                return
+            keys_source = Path(raw_key)
+        elif src_mode == "new_role" and not dry_run:
+            save_path, _ = QFileDialog.getSaveFileName(
+                self,
+                "Enregistrer le nouveau trousseau .key",
+                str(proj.with_name(f"{proj.name}.key")),
+                "Clé MioSign (*.key)",
+            )
+            if not save_path:
+                return
+            try:
+                generate_key_bundle(Path(save_path), mode="role_set", algorithm="RSA-4096")
+                keys_source = Path(save_path) if save_path.endswith(".key") else Path(f"{save_path}.key")
+                self.sign_key_edit.setText(str(keys_source))
+                self.sign_log.append(f"[CLÉ] Nouveau trousseau .key créé : {keys_source}")
+            except Exception as exc:
+                QMessageBox.warning(self, "Erreur de génération", str(exc))
+                return
+
+        out_mode = str(self.sign_out_mode.currentData())
+        out_project = proj.with_name(f"{proj.name}_miosign") if out_mode == "mirror" else None
+        self.sign_log.clear()
+        self.sign_log.append(f"--- Lancement ({'Dry-Run' if dry_run else out_mode}) sur {proj} ---")
+        self._set_busy(True)
+        worker = PipelineWorker(
+            proj,
+            keys_source,
+            out_mode,
+            out_project,
+            str(self.sign_art_mode.currentData()),
+            preserve_per_role,
+            self.sign_keep_oem.isChecked(),
+            self.sign_align_16k.isChecked(),
+            int(self.sign_workers.value()),
+            dry_run,
+        )
+        self._active_worker = worker
+        worker.log_line.connect(self.sign_log.append)
+        worker.done.connect(self._on_pipeline_done)
+        worker.start()
+
+    def _on_pipeline_done(self, ok: bool, msg: str, working_project: str) -> None:
+        self._set_busy(False)
+        if working_project:
+            self.art_proj_edit.setText(working_project)
+        if ok:
+            self.sign_log.append(f"[OK] {msg}")
+            QMessageBox.information(self, "MioSign terminé", msg)
+        else:
+            self.sign_log.append(f"[ERREUR] {msg}")
+            QMessageBox.warning(self, "Exécution stoppée", msg)
+
+    # ------------------------------------------------------------------ CACHE ART
+    def _build_art_page(self) -> QWidget:
+        page = QWidget()
+        page.setObjectName("contentArea")
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(24, 22, 24, 22)
+        lay.setSpacing(16)
+
+        title = QLabel("Cache ART")
+        title.setObjectName("pageTitle")
+        lay.addWidget(title)
+        desc = QLabel("Travaille directement sur place dans le projet indiqué (pré-rempli avec le projet miroir après signature).")
+        desc.setObjectName("muted")
+        lay.addWidget(desc)
+
+        card_p, cp_lay = _make_card()
+        lbl_p = QLabel("Projet concerné (modification sur place)")
+        lbl_p.setObjectName("sectionTitle")
+        cp_lay.addWidget(lbl_p)
+        row = QHBoxLayout()
+        self.art_proj_edit = QLineEdit()
+        self.art_proj_edit.setPlaceholderText("/chemin/vers/projet_miosign")
+        btn_b = QPushButton("Parcourir…")
+        btn_b.clicked.connect(self._browse_art_project)
+        self.btn_art_scan = QPushButton("Scanner")
+        self.btn_art_scan.clicked.connect(lambda: self._start_art("scan"))
+        row.addWidget(self.art_proj_edit, 1)
+        row.addWidget(btn_b)
+        row.addWidget(self.btn_art_scan)
+        cp_lay.addLayout(row)
+
+        self.art_include_boot = QCheckBox("Inclure les images boot-*.{art,oat,vdex}")
+        cp_lay.addWidget(self.art_include_boot)
+
+        act_row = QHBoxLayout()
+        self.btn_art_purge = QPushButton("Supprimer les caches ART")
+        self.btn_art_purge.setObjectName("dangerBtn")
+        self.btn_art_purge.clicked.connect(lambda: self._start_art("purge"))
+        self.btn_art_rebuild = QPushButton("Régénérer via dex2oat")
+        self.btn_art_rebuild.setObjectName("primaryBtn")
+        self.btn_art_rebuild.clicked.connect(lambda: self._start_art("rebuild"))
+        act_row.addWidget(self.btn_art_purge)
+        act_row.addWidget(self.btn_art_rebuild)
+        act_row.addStretch(1)
+        cp_lay.addLayout(act_row)
+        lay.addWidget(card_p)
+
+        self.art_log = QTextEdit()
+        self.art_log.setObjectName("logBox")
+        self.art_log.setReadOnly(True)
+        lay.addWidget(self.art_log, 1)
+        return page
+
+    def _browse_art_project(self) -> None:
+        d = QFileDialog.getExistingDirectory(self, "Choisir le projet Mio-Kitchen pour Cache ART")
+        if d:
+            self.art_proj_edit.setText(d)
+            self._start_art("scan")
+
+    def _start_art(self, action: str) -> None:
+        proj = _valid_dir(self.art_proj_edit.text())
+        if proj is None:
+            QMessageBox.warning(self, "Dossier introuvable", "Sélectionne un projet Mio-Kitchen valide pour Cache ART.")
+            return
+        self._set_busy(True)
+        worker = ArtWorker(proj, action, self.art_include_boot.isChecked())
+        self._active_worker = worker
+        worker.done.connect(self._on_art_done)
+        worker.start()
+
+    def _on_art_done(self, ok: bool, payload: dict, err: str) -> None:
+        self._set_busy(False)
+        if not ok:
+            self.art_log.append(f"[ERREUR] {err}")
+            QMessageBox.warning(self, "Erreur Cache ART", err)
+            return
+        kind = payload.get("kind")
+        if kind == "scan":
+            env = payload["env"]
+            self.art_log.append(
+                f"[SCAN] root={env.android_root} · SDK={env.api_level or '?'} ({env.instruction_set}) · "
+                f"boot={len(env.boot_images)} · classpaths={len(env.classpath_files)} · "
+                f"profils={len(env.profile_files)} · oat={env.oat_files_count} · "
+                f"dex2oat={env.host_dex2oat or 'absent'}"
+            )
+        else:
+            res = payload["res"]
+            self.art_log.append(
+                f"[{str(kind).upper()}] mode={res.mode_used} · purgés={len(res.purged_files)} · compilés={len(res.rebuilt_files)}"
+            )
+            for w in res.warnings:
+                self.art_log.append(f"  [NOTE] {w}")
 
 
 def main() -> int:
     app = QApplication(sys.argv)
+    app.setStyle("Fusion")
+    app.setStyleSheet(APP_QSS)
     win = MioSignWindow()
     win.show()
     return app.exec()
@@ -2882,5 +3804,63 @@ def test_assemble_hybrid_mio_project_davinci_tucana(tmp_path: Path) -> None:
     assert (out / "config" / "product_fs_type").is_file()
     assert (out / "config" / "miosign_hybrid_manifest.json").is_file()
     assert manifest["symlinks_verified"] == 1
+
+
+def test_key_bundle_passwordless_roundtrip(tmp_path: Path) -> None:
+    from src.core.keystore import extract_key_bundle_to_dir, generate_key_bundle, inspect_key_bundle
+
+    key_file = tmp_path / "demo.key"
+    created = generate_key_bundle(key_file, name="demo", mode="role_set", algorithm="EC-P256", validity_days=365)
+    assert key_file.is_file()
+    assert created["format"] == "miosign-key-bundle/v1"
+
+    loaded = inspect_key_bundle(key_file)
+    assert set(loaded["keys"].keys()) == {
+        "platform",
+        "shared",
+        "media",
+        "networkstack",
+        "bluetooth",
+        "nfc",
+        "sdk_sandbox",
+        "releasekey",
+    }
+
+    extract_dir = tmp_path / "extracted"
+    out_dir, mode = extract_key_bundle_to_dir(key_file, extract_dir)
+    assert mode == "role_set"
+    assert (out_dir / "platform.x509.pem").is_file()
+    assert (out_dir / "platform.pk8").is_file()
+
+
+def test_art_maintenance_purge_in_place(tmp_path: Path) -> None:
+    from src.core.art_cache import run_art_maintenance
+
+    cfg = tmp_path / "config"
+    oat_dir = tmp_path / "system" / "priv-app" / "Demo" / "oat" / "arm64"
+    fw_dir = tmp_path / "system" / "framework" / "arm64"
+    cfg.mkdir(parents=True)
+    oat_dir.mkdir(parents=True)
+    fw_dir.mkdir(parents=True)
+    (cfg / "system_fs_type").write_text("ext4\\n", encoding="utf-8")
+    (cfg / "system_fs_config").write_text("/ 0 0 0755\\nsystem 0 0 0755\\n", encoding="utf-8")
+    (cfg / "system_file_contexts").write_text("/ u:object_r:rootfs:s0\\n/system(/.*)? u:object_r:system_file:s0\\n", encoding="utf-8")
+    (tmp_path / "system" / "priv-app" / "Demo" / "Demo.apk").write_bytes(b"apk")
+    (oat_dir / "Demo.odex").write_bytes(b"odex")
+    (oat_dir / "Demo.vdex").write_bytes(b"vdex")
+    (fw_dir / "boot.art").write_bytes(b"bootart")
+
+    res = run_art_maintenance(
+        tmp_path,
+        ArtOptions(mode="purge_safe"),
+        action="purge",
+        include_boot_images=True,
+        sync_mio=True,
+        backup=False,
+    )
+    assert not (oat_dir / "Demo.odex").exists()
+    assert not (oat_dir / "Demo.vdex").exists()
+    assert not (fw_dir / "boot.art").exists()
+    assert len(res.purged_files) >= 3
 `;
 }
