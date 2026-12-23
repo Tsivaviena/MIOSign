@@ -122,8 +122,9 @@ recommends:
   - libdbus-1-3
   - libfontconfig1
 contents:
-  - src: dist_stage/
-    dst: /opt/rom-resigner/
+  - src: ./dist_stage
+    dst: /opt/rom-resigner
+    type: tree
   - src: packaging/deb/rom-resigner-wrapper.sh
     dst: /usr/bin/rom-resigner
     file_info:
