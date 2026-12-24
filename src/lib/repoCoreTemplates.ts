@@ -997,6 +997,7 @@ from __future__ import annotations
 
 import os
 import platform
+import re
 import shutil
 import struct
 import subprocess
@@ -1005,11 +1006,15 @@ import time
 import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 
 from src.core.mio_sync import resolve_partition_root
 
 ProgressFn = Callable[[int, int, str], None]
+LogFn = Callable[[str], None]
+_DEBUG_LOG_NAME = "miosign_art_debug.log"
+_PROBE_LOG_NAME = "miosign_dex2oat_probe.log"
 
 _DEX2OAT_NAMES = ("dex2oat64", "dex2oat32", "dex2oat", "dex2oat64d", "dex2oat32d")
 _SKIP_SCAN_DIRS = frozenset({
@@ -1519,6 +1524,131 @@ def _find_android_linker(
     return None
 
 
+def _append_debug_log(line: str) -> None:
+    """Écrit la trace complète non tronquée dans /tmp/miosign_art_debug.log."""
+    try:
+        log_path = Path(tempfile.gettempdir()) / _DEBUG_LOG_NAME
+        ts = datetime.now(timezone.utc).strftime("%H:%M:%S")
+        with log_path.open("a", encoding="utf-8") as fh:
+            fh.write(f"[{ts}] {line}\\n")
+    except OSError:
+        pass
+
+
+def _count_so_files(root: Path) -> int:
+    if not root.is_dir():
+        return 0
+    try:
+        return sum(1 for p in root.rglob("*.so") if p.is_file() or p.is_symlink())
+    except OSError:
+        return 0
+
+
+def _select_boot_image(
+    project_root: Path,
+    sys_root: Path,
+    env: ArtEnvironment,
+    opts: ArtOptions,
+) -> tuple[Path, list[str]]:
+    """Sélectionne le boot*.art correspondant à l'architecture cible (arm64/arm)."""
+    candidates: list[Path] = [project_root / rel for rel in env.boot_images if (project_root / rel).is_file()]
+    if not candidates:
+        fallback = sys_root / "framework" / opts.boot_image_name
+        return fallback, []
+    arch = env.instruction_set.lower()
+
+    def _score(p: Path) -> tuple[int, int, str]:
+        parts = [x.lower() for x in p.parts]
+        arch_match = 0 if arch in parts else (1 if ("arm64" not in parts and "arm" not in parts) else 2)
+        name_rank = 0 if p.name.lower() == "boot.art" else (1 if p.name.lower() == opts.boot_image_name.lower() else 2)
+        return (arch_match, name_rank, str(p))
+
+    ordered = sorted(candidates, key=_score)
+    labels = [p.relative_to(project_root).as_posix() if p.is_relative_to(project_root) else str(p) for p in ordered]
+    return ordered[0], labels
+
+
+def _compute_device_oat_location(project_root: Path, pkg: Path, instruction_set: str) -> str:
+    """Calcule le chemin Android final (/system/.../oat/arm64/Foo.odex) sans .tmp ni chemin hôte."""
+    try:
+        rel = pkg.relative_to(project_root).as_posix()
+    except ValueError:
+        return f"/system/app/{pkg.stem}/oat/{instruction_set}/{pkg.stem}.odex"
+    if rel.startswith("system/system/"):
+        dev_rel = rel[len("system/"):]
+    else:
+        dev_rel = rel
+    parent = "/".join(dev_rel.split("/")[:-1])
+    return f"/{parent}/oat/{instruction_set}/{pkg.stem}.odex"
+
+
+def _filter_noise_lines(text: str) -> list[str]:
+    noise_markers = (
+        "failed to find generated linker configuration",
+        "property value is empty",
+        "<jemalloc>:",
+    )
+    return [
+        ln.strip()
+        for ln in text.splitlines()
+        if ln.strip() and not any(nm in ln for nm in noise_markers)
+    ]
+
+
+def _extract_missing_lib_name(message: str) -> str | None:
+    m = re.search(r'library "([^"]+\\.so)" not found', message)
+    if m:
+        return m.group(1)
+    m2 = re.search(r'cannot open shared object file.*?([^\\s:/"]+\\.so)', message)
+    return m2.group(1) if m2 else None
+
+
+def _auto_resolve_missing_lib(
+    lib_name: str,
+    project_root: Path,
+    elf_arch: str,
+    extra_lib_dir: Path,
+) -> Path | None:
+    """Cherche une bibliothèque .so manquante dans toutes les partitions et APEX décompressés."""
+    lib_sub = "lib64" if elf_arch == "arm64" else "lib"
+    search_roots = (
+        project_root / "system" / "system" / lib_sub,
+        project_root / "system" / lib_sub,
+        project_root / "system_ext" / lib_sub,
+        project_root / "product" / lib_sub,
+        project_root / "vendor" / lib_sub,
+        project_root / "odm" / lib_sub,
+        project_root / "system_dlkm" / lib_sub,
+        project_root / "vendor_dlkm" / lib_sub,
+        project_root / "system" / "system" / "apex",
+        project_root / "system" / "apex",
+    )
+    for root in search_roots:
+        if not root.is_dir():
+            continue
+        direct = root / lib_name
+        if direct.is_file():
+            extra_lib_dir.mkdir(parents=True, exist_ok=True)
+            dst = extra_lib_dir / lib_name
+            _safe_symlink(dst, direct)
+            return direct
+        # Pour les dossiers apex/ décompressés
+        if root.name == "apex":
+            try:
+                for sub in root.iterdir():
+                    if not sub.is_dir():
+                        continue
+                    for cand in (sub / lib_sub / lib_name, sub / lib_sub / "bionic" / lib_name):
+                        if cand.is_file():
+                            extra_lib_dir.mkdir(parents=True, exist_ok=True)
+                            dst = extra_lib_dir / lib_name
+                            _safe_symlink(dst, cand)
+                            return cand
+            except OSError:
+                continue
+    return None
+
+
 def _build_qemu_android_sysroot(
     sysroot_dir: Path,
     elf_arch: str,
@@ -1537,7 +1667,6 @@ def _build_qemu_android_sysroot(
     _safe_symlink(sysroot_dir / "system" / "bin" / linker_name, linker)
     notes.append(f"{linker_name}={linker.name}")
 
-    # Si l'autre linker (32/64) existe au même endroit, l'exposer aussi
     alt_name = "linker" if linker_name == "linker64" else "linker64"
     alt_cand = linker.parent / alt_name
     if alt_cand.is_file():
@@ -1548,7 +1677,6 @@ def _build_qemu_android_sysroot(
             src = sys_root / entry
             if src.exists():
                 _safe_symlink(sysroot_dir / "system" / entry, src)
-        # Exposer les APEX déjà décompressés sous sys_root/apex/
         apex_parent = sys_root / "apex"
         if apex_parent.is_dir():
             try:
@@ -1564,7 +1692,6 @@ def _build_qemu_android_sysroot(
             if src_part.is_dir():
                 _safe_symlink(sysroot_dir / part, src_part)
 
-    # Les APEX extraits en lecture seule écrasent les liens éventuels incomplets
     apex_map = {
         "art": "com.android.art",
         "runtime": "com.android.runtime",
@@ -1572,15 +1699,15 @@ def _build_qemu_android_sysroot(
         "conscrypt": "com.android.conscrypt",
         "statsd": "com.android.os.statsd",
         "tzdata": "com.android.tzdata",
+        "extra": "com.android.extra",
     }
     if apex_dirs:
         for key, apex_name in apex_map.items():
             d = apex_dirs.get(key)
             if d is not None and d.is_dir():
                 _safe_symlink(sysroot_dir / "apex" / apex_name, d)
-                notes.append(f"apex={apex_name}")
+                notes.append(f"apex={apex_name}({_count_so_files(d)}.so)")
 
-    # Config Bionic minimale pour éliminer l'avertissement /linkerconfig/ld.config.txt
     lib_base = "lib64" if elf_arch == "arm64" else "lib"
     search_paths = [
         f"/apex/com.android.art/{lib_base}",
@@ -1589,6 +1716,7 @@ def _build_qemu_android_sysroot(
         f"/apex/com.android.i18n/{lib_base}",
         f"/apex/com.android.conscrypt/{lib_base}",
         f"/apex/com.android.os.statsd/{lib_base}",
+        f"/apex/com.android.extra/{lib_base}",
         f"/system/{lib_base}",
         f"/system_ext/{lib_base}",
         f"/product/{lib_base}",
@@ -1596,15 +1724,31 @@ def _build_qemu_android_sysroot(
     ]
     ld_cfg_path = sysroot_dir / "linkerconfig" / "ld.config.txt"
     ld_cfg_path.parent.mkdir(parents=True, exist_ok=True)
-    ld_lines = [
-        "dir.default = /",
-        "",
-        "[default]",
+    tmp_prefix = tempfile.gettempdir().rstrip("/") or "/tmp"
+    ns_block = [
         "namespace.default.isolated = false",
         "namespace.default.visible = true",
         f"namespace.default.search.paths = {search_paths[0]}",
         *[f"namespace.default.search.paths += {sp}" for sp in search_paths[1:]],
         "namespace.default.permitted.paths = /",
+    ]
+    ld_lines = [
+        f"dir.default = {tmp_prefix}",
+        "dir.apex = /apex",
+        "dir.home = /home",
+        "dir.opt = /opt",
+        "",
+        "[default]",
+        *ns_block,
+        "",
+        "[apex]",
+        *ns_block,
+        "",
+        "[home]",
+        *ns_block,
+        "",
+        "[opt]",
+        *ns_block,
         "",
     ]
     ld_cfg_path.write_text("\\n".join(ld_lines), encoding="utf-8")
@@ -1625,7 +1769,6 @@ def _build_dex2oat_env(
     """Construit un environnement isolé pour dex2oat (natif ou Android via qemu -L)."""
     env = os.environ.copy()
     if qemu_sysroot is not None:
-        # Ne jamais mélanger le LD_LIBRARY_PATH hôte x86_64 dans linker64 Android arm64
         lib_base = "lib64" if elf_arch == "arm64" else "lib"
         android_libs = [
             f"/apex/com.android.art/{lib_base}",
@@ -1634,6 +1777,7 @@ def _build_dex2oat_env(
             f"/apex/com.android.i18n/{lib_base}",
             f"/apex/com.android.conscrypt/{lib_base}",
             f"/apex/com.android.os.statsd/{lib_base}",
+            f"/apex/com.android.extra/{lib_base}",
             f"/system/{lib_base}",
             f"/system_ext/{lib_base}",
             f"/product/{lib_base}",
@@ -1646,7 +1790,9 @@ def _build_dex2oat_env(
         env["ANDROID_I18N_ROOT"] = "/apex/com.android.i18n"
         env["ANDROID_TZDATA_ROOT"] = "/apex/com.android.tzdata"
         if android_data_dir is not None:
-            android_data_dir.mkdir(parents=True, exist_ok=True)
+            (android_data_dir / "dalvik-cache" / "arm64").mkdir(parents=True, exist_ok=True)
+            (android_data_dir / "dalvik-cache" / "arm").mkdir(parents=True, exist_ok=True)
+            (android_data_dir / "misc" / "apexdata" / "com.android.art").mkdir(parents=True, exist_ok=True)
             env["ANDROID_DATA"] = str(android_data_dir)
         env.pop("LD_PRELOAD", None)
         return env
@@ -1682,17 +1828,9 @@ def _probe_dex2oat_runnable(
     qemu_sysroot: Path | None = None,
     android_data_dir: Path | None = None,
 ) -> tuple[bool, str]:
-    """Pré-test rapide (--help / --version, timeout 10s) avant toute compilation réelle."""
+    """Pré-test fiable (--help puis --version, timeout 25s) avec journalisation complète."""
     if not candidate.path.is_file():
         return False, "fichier introuvable"
-    cmd: list[str] = []
-    if candidate.needs_qemu:
-        if candidate.qemu_bin is None:
-            return False, f"binaire {candidate.elf_arch} mais émulateur qemu-{candidate.elf_arch} absent"
-        cmd.append(str(candidate.qemu_bin))
-        if qemu_sysroot is not None:
-            cmd.extend(["-L", str(qemu_sysroot)])
-    cmd.extend([str(candidate.path), "--help"])
     env = _build_dex2oat_env(
         candidate.path,
         sys_root,
@@ -1701,37 +1839,75 @@ def _probe_dex2oat_runnable(
         elf_arch=candidate.elf_arch,
         android_data_dir=android_data_dir,
     )
-    try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=10, env=env, check=False)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return False, str(exc)
-    combined = (proc.stdout or "") + "\\n" + (proc.stderr or "")
-    meaningful = [
-        ln.strip()
-        for ln in combined.splitlines()
-        if ln.strip() and "failed to find generated linker configuration" not in ln
-    ]
-    key_markers = (
+    base_cmd: list[str] = []
+    if candidate.needs_qemu:
+        if candidate.qemu_bin is None:
+            return False, f"binaire {candidate.elf_arch} mais émulateur qemu-{candidate.elf_arch} absent"
+        base_cmd.append(str(candidate.qemu_bin))
+        if qemu_sysroot is not None:
+            base_cmd.extend(["-L", str(qemu_sysroot)])
+    base_cmd.append(str(candidate.path))
+
+    link_markers = (
         "CANNOT LINK EXECUTABLE",
-        "not found",
         "cannot locate symbol",
         "error while loading shared libraries",
         "cannot open shared object file",
-        "No such file",
-        "Permission denied",
-        "FATAL",
-        "Aborted",
-        "Segmentation fault",
+        'library "',
     )
-    fatal_lines = [ln for ln in meaningful if any(mk in ln for mk in key_markers)]
-    if fatal_lines:
-        return False, " | ".join(fatal_lines[:4])
-    if proc.returncode in (0, 1) and ("dex2oat" in combined.lower() or "usage:" in combined.lower() or "--dex-file" in combined.lower()):
-        return True, "OK"
-    if proc.returncode == 0:
-        return True, "OK"
-    snippet = meaningful[:4]
-    return False, " | ".join(snippet) if snippet else f"code {proc.returncode}"
+    last_msg = ""
+    probe_dump_parts: list[str] = []
+
+    for flag in ("--help", "--version"):
+        cmd = [*base_cmd, flag]
+        t_start = time.monotonic()
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=25, env=env, check=False)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            last_msg = f"{flag}: {exc}"
+            probe_dump_parts.append(f"CMD: {' '.join(cmd)}\\nEXC: {exc}\\n")
+            _append_debug_log(f"[PROBE-EXC] {last_msg}")
+            continue
+
+        elapsed = round(time.monotonic() - t_start, 2)
+        combined = (proc.stdout or "") + "\\n" + (proc.stderr or "")
+        low = combined.lower()
+        meaningful = _filter_noise_lines(combined)
+        probe_dump_parts.append(
+            f"CMD: {' '.join(cmd)}\\n"
+            f"RC: {proc.returncode} ({elapsed}s)\\n"
+            f"LD_LIBRARY_PATH: {env.get('LD_LIBRARY_PATH', '')}\\n"
+            f"ANDROID_DATA: {env.get('ANDROID_DATA', '')}\\n"
+            f"--- STDOUT ---\\n{proc.stdout or ''}\\n"
+            f"--- STDERR ---\\n{proc.stderr or ''}\\n"
+        )
+        _append_debug_log(f"[PROBE-RAW] flag={flag} rc={proc.returncode} ({elapsed}s) lines={len(meaningful)}")
+
+        # IMPORTANT : vérifier le succès AVANT les marqueurs texte (l'aide --help peut contenir 'not found')
+        is_usage = ("dex2oat" in low and ("usage:" in low or "--dex-file" in low or "--oat-file" in low)) or ("usage: dex2oat" in low)
+        if proc.returncode == 0 and (is_usage or flag == "--version"):
+            return True, f"OK ({flag}, {elapsed}s)"
+        if proc.returncode == 1 and is_usage and not any(mk in combined for mk in link_markers):
+            return True, f"OK ({flag}, rc=1 usage, {elapsed}s)"
+
+        link_lines = [ln for ln in meaningful if any(mk in ln for mk in link_markers)]
+        if link_lines:
+            last_msg = f"code={proc.returncode} ({elapsed}s) | " + " | ".join(link_lines[:6])
+            break
+        tail = meaningful[-10:]
+        if tail:
+            last_msg = f"code={proc.returncode} ({elapsed}s) | " + " | ".join(tail)
+        else:
+            last_msg = f"code={proc.returncode} ({elapsed}s) — aucune sortie utile"
+
+    try:
+        probe_log = Path(tempfile.gettempdir()) / _PROBE_LOG_NAME
+        probe_log.write_text("\\n=== PROBE ===\\n".join(probe_dump_parts), encoding="utf-8")
+        _append_debug_log(f"[PROBE-DUMP] écrit dans {probe_log}")
+    except OSError:
+        pass
+
+    return False, last_msg or "échec inconnu"
 
 
 def _payload_has_expected_content(out_dir: Path, require_dex2oat: bool) -> bool:
@@ -1967,17 +2143,28 @@ def process_art_for_packages(
     opts: ArtOptions,
     *,
     progress: ProgressFn | None = None,
+    log_cb: LogFn | None = None,
 ) -> ArtResult:
     """Purge ou régénère le cache ART de façon atomique et sûre (repli garanti en purge_safe)."""
     t0 = time.monotonic()
     result = ArtResult(mode_used=opts.mode)
+    debug_log_path = Path(tempfile.gettempdir()) / _DEBUG_LOG_NAME
 
     def _log(msg: str) -> None:
         result.logs.append(msg)
+        _append_debug_log(msg)
+        if log_cb is not None:
+            log_cb(msg)
 
     def _emit(done: int, total: int, msg: str) -> None:
         if progress is not None:
             progress(done, max(total, 1), msg)
+
+    if opts.mode == "rebuild_dex2oat":
+        try:
+            debug_log_path.write_text(f"=== MioSign ART Session ({datetime.now(timezone.utc).isoformat()}) ===\\n", encoding="utf-8")
+        except OSError:
+            pass
 
     if opts.mode == "keep_unchanged":
         msg = "Mode keep_unchanged actif : les anciens .odex/.vdex/.art peuvent provoquer un bootloop."
@@ -1988,16 +2175,27 @@ def process_art_for_packages(
     env = discover_art_environment(project_root, opts)
     sys_root = project_root / env.android_root
     target_api = env.api_level or opts.api_level
-    boot_image = (
-        project_root / env.boot_images[0]
-        if env.boot_images
-        else sys_root / "framework" / opts.boot_image_name
-    )
+    boot_image, boot_candidates = _select_boot_image(project_root, sys_root, env, opts)
     bcp_pb = sys_root / "etc" / "classpaths" / "bootclasspath.pb"
     boot_prof = sys_root / "etc" / "boot-image.prof"
     oat_roots_touched: set[Path] = set()
 
-    # Invalidation des boot-*.{art,oat,vdex} si un .jar de framework/ a été re-signé
+    if opts.mode == "rebuild_dex2oat":
+        dbg_tools = [
+            name
+            for name in ("7z", "7zz", "debugfs", "extract.erofs")
+            if shutil.which(name) or (name == "debugfs" and (Path("/sbin/debugfs").is_file() or Path("/usr/sbin/debugfs").is_file()))
+        ]
+        _log(
+            f"[OUTILS] hôte={_host_arch()} · cible=SDK {target_api} {env.instruction_set} · "
+            f"qemu={env.qemu_bin or 'absent'} · extracteurs={','.join(dbg_tools) or 'aucun'} · "
+            f"paquets={len(resigned_packages)} · trace={debug_log_path}"
+        )
+        if boot_candidates:
+            _log(f"[BOOT] sélectionné={boot_image} (parmi {len(boot_candidates)} : {', '.join(boot_candidates[:4])})")
+        else:
+            _log(f"[BOOT] aucun boot*.art trouvé (attendu : {boot_image})")
+
     touched_framework_jar = any(
         p.suffix.lower() == ".jar" and "framework" in p.parts for p in resigned_packages
     )
@@ -2056,6 +2254,7 @@ def process_art_for_packages(
             out_sub = base_tmp / label
             if extra_ap.is_dir():
                 extracted[label] = extra_ap
+                _log(f"[APEX-OK] {label} (dossier) · {_count_so_files(extra_ap)} .so")
                 continue
             if extra_ap.is_file():
                 if (out_sub / "lib64").is_dir() or (out_sub / "bin").is_dir():
@@ -2064,13 +2263,62 @@ def process_art_for_packages(
                 _log(f"[APEX] Extraction lecture seule de {extra_ap.name} (linker/libs)…")
                 if _extract_apex_readonly(extra_ap, out_sub, require_dex2oat=False) is not None:
                     extracted[label] = out_sub
+                    _log(f"[APEX-OK] {extra_ap.name} · {_count_so_files(out_sub)} .so")
                 else:
                     _log(f"[APEX] Impossible d'extraire {extra_ap.name} (7z/debugfs/extract.erofs).")
         return extracted
 
+    def _probe_with_auto_libs(
+        cand_obj: Dex2OatCandidate,
+        base_tmp: Path,
+        apex_dirs: dict[str, Path],
+    ) -> tuple[bool, Path | None, Path | None, str]:
+        cand_sysroot: Path | None = None
+        cand_data_dir: Path | None = None
+        if not cand_obj.needs_qemu:
+            ok_p, msg_p = _probe_dex2oat_runnable(cand_obj, sys_root, extra_lib_dirs)
+            return ok_p, None, None, msg_p
+
+        cand_data_dir = base_tmp / "android_data"
+        lib_base = "lib64" if cand_obj.elf_arch == "arm64" else "lib"
+        extra_so_dir = base_tmp / "extra_apex" / lib_base
+        tried_missing: set[str] = set()
+        for attempt in range(4):
+            cand_sysroot, _, sys_notes = _build_qemu_android_sysroot(
+                base_tmp / "sysroot",
+                cand_obj.elf_arch,
+                sys_root,
+                project_root,
+                apex_dirs,
+            )
+            if attempt == 0 and sys_notes:
+                _log(f"[SYSROOT] {' · '.join(sys_notes)}")
+            if cand_sysroot is None:
+                return False, None, None, "sysroot linker introuvable"
+            ok_p, msg_p = _probe_dex2oat_runnable(
+                cand_obj,
+                sys_root,
+                extra_lib_dirs,
+                qemu_sysroot=cand_sysroot,
+                android_data_dir=cand_data_dir,
+            )
+            if ok_p:
+                return True, cand_sysroot, cand_data_dir, msg_p
+            missing = _extract_missing_lib_name(msg_p)
+            if missing and missing not in tried_missing:
+                tried_missing.add(missing)
+                found_so = _auto_resolve_missing_lib(missing, project_root, cand_obj.elf_arch, extra_so_dir)
+                if found_so is not None:
+                    apex_dirs["extra"] = base_tmp / "extra_apex"
+                    _log(f"[AUTO-LIB] {missing} résolue → {found_so}")
+                    continue
+                _log(f"[AUTO-LIB] {missing} introuvable dans les partitions/APEX décompressés")
+            return False, cand_sysroot, cand_data_dir, msg_p
+        return False, cand_sysroot, cand_data_dir, "nombre maximal de tentatives AUTO-LIB atteint"
+
     try:
         if opts.mode == "rebuild_dex2oat":
-            _log(f"[DETECT] {len(env.candidates)} source(s) dex2oat analysée(s) (hôte={_host_arch()}, cible=SDK {target_api} {env.instruction_set})")
+            _log(f"[DETECT] {len(env.candidates)} source(s) dex2oat analysée(s)")
             for cand in env.candidates[:8]:
                 _log(f"[CANDIDAT] [{cand.status}] {cand.path} — {cand.detail}")
 
@@ -2085,6 +2333,7 @@ def process_art_for_packages(
                     if extracted_bin is None:
                         _log(f"[APEX] Échec extraction {cand.path.name} (7z/debugfs/extract.erofs requis pour apex_payload.img).")
                         continue
+                    _log(f"[APEX-OK] {cand.path.name} · {_count_so_files(art_dir)} .so · bin={extracted_bin.name}")
                     apex_dirs = _prepare_support_apexes(base_tmp)
                     apex_dirs["art"] = art_dir
                     for sub in ("art/lib64", "runtime/lib64/bionic", "runtime/lib64", "i18n/lib64"):
@@ -2101,73 +2350,35 @@ def process_art_for_packages(
                         status="ready_qemu" if cand.needs_qemu else "ready_native",
                         detail=f"Extrait en lecture seule depuis {cand.path.name}",
                     )
-                    cand_sysroot: Path | None = None
-                    cand_data_dir: Path | None = None
-                    if extracted_cand.needs_qemu:
-                        cand_data_dir = base_tmp / "android_data"
-                        cand_sysroot, _, sys_notes = _build_qemu_android_sysroot(
-                            base_tmp / "sysroot",
-                            extracted_cand.elf_arch,
-                            sys_root,
-                            project_root,
-                            apex_dirs,
-                        )
-                        if sys_notes:
-                            _log(f"[SYSROOT] {' · '.join(sys_notes)}")
-                        if cand_sysroot is None:
-                            _log(f"[PROBE] Rejeté ({extracted_cand.path.name}) : sysroot linker introuvable.")
-                            continue
-                    ok_probe, probe_msg = _probe_dex2oat_runnable(
-                        extracted_cand,
-                        sys_root,
-                        extra_lib_dirs,
-                        qemu_sysroot=cand_sysroot,
-                        android_data_dir=cand_data_dir,
+                    ok_probe, cand_sysroot, cand_data_dir, probe_msg = _probe_with_auto_libs(
+                        extracted_cand, base_tmp, apex_dirs
                     )
                     if ok_probe:
                         active_candidate = extracted_cand
                         active_sysroot = cand_sysroot
                         active_data_dir = cand_data_dir
-                        _log(f"[PROBE] OK sur {extracted_cand.path} ({extracted_cand.detail})")
+                        _log(f"[PROBE] OK sur {extracted_cand.path} — {probe_msg}")
                         break
                     _log(f"[PROBE] Rejeté ({extracted_cand.path.name}) : {probe_msg}")
+                    _log(f"[DETAIL] Sortie complète enregistrée dans {Path(tempfile.gettempdir()) / _PROBE_LOG_NAME}")
                     continue
 
                 if cand.status in ("ready_native", "ready_qemu"):
-                    cand_sysroot = None
-                    cand_data_dir = None
-                    if cand.needs_qemu:
-                        base_tmp = _ensure_temp_ctx()
-                        apex_dirs = _prepare_support_apexes(base_tmp)
-                        if cand.path.parent.name == "bin" and (cand.path.parent.parent / "lib64").is_dir():
-                            apex_dirs["art"] = cand.path.parent.parent
-                        cand_data_dir = base_tmp / "android_data"
-                        cand_sysroot, _, sys_notes = _build_qemu_android_sysroot(
-                            base_tmp / "sysroot",
-                            cand.elf_arch,
-                            sys_root,
-                            project_root,
-                            apex_dirs,
-                        )
-                        if sys_notes:
-                            _log(f"[SYSROOT] {' · '.join(sys_notes)}")
-                        if cand_sysroot is None:
-                            _log(f"[PROBE] Rejeté ({cand.path.name}) : sysroot linker introuvable.")
-                            continue
-                    ok_probe, probe_msg = _probe_dex2oat_runnable(
-                        cand,
-                        sys_root,
-                        extra_lib_dirs,
-                        qemu_sysroot=cand_sysroot,
-                        android_data_dir=cand_data_dir,
+                    base_tmp = _ensure_temp_ctx()
+                    apex_dirs = _prepare_support_apexes(base_tmp) if cand.needs_qemu else {}
+                    if cand.needs_qemu and cand.path.parent.name == "bin" and (cand.path.parent.parent / "lib64").is_dir():
+                        apex_dirs["art"] = cand.path.parent.parent
+                    ok_probe, cand_sysroot, cand_data_dir, probe_msg = _probe_with_auto_libs(
+                        cand, base_tmp, apex_dirs
                     )
                     if ok_probe:
                         active_candidate = cand
                         active_sysroot = cand_sysroot
                         active_data_dir = cand_data_dir
-                        _log(f"[PROBE] OK sur {cand.path} ({cand.detail})")
+                        _log(f"[PROBE] OK sur {cand.path} — {probe_msg}")
                         break
                     _log(f"[PROBE] Rejeté ({cand.path}) : {probe_msg}")
+                    _log(f"[DETAIL] Sortie complète enregistrée dans {Path(tempfile.gettempdir()) / _PROBE_LOG_NAME}")
 
             if active_candidate is None:
                 if env.art_apex_files and not env.qemu_bin:
@@ -2178,9 +2389,8 @@ def process_art_for_packages(
                     )
                 else:
                     warn = (
-                        f"Aucun dex2oat exécutable validé (scanné : dossier personnalisé, MIOSIGN_DEX2OAT, PATH, /opt, "
-                        f"projet et {len(env.art_apex_files)} conteneur(s) ART) : bascule automatique en purge_safe "
-                        "afin de garantir un boot propre."
+                        f"Aucun dex2oat exécutable validé ({len(env.art_apex_files)} conteneur(s) ART scanné(s)) : "
+                        f"bascule automatique en purge_safe. Détails complets : {Path(tempfile.gettempdir()) / _PROBE_LOG_NAME}"
                     )
                 result.warnings.append(warn)
                 _log(f"[FALLBACK] {warn}")
@@ -2229,6 +2439,7 @@ def process_art_for_packages(
                 vdex_tmp = oat_dir / f".{pkg.stem}.vdex.tmp"
                 art_tmp = oat_dir / f".{pkg.stem}.art.tmp"
                 art_final = oat_dir / f"{pkg.stem}.art"
+                dev_oat_loc = _compute_device_oat_location(project_root, pkg, env.instruction_set)
 
                 cmd: list[str] = []
                 if active_candidate.needs_qemu and active_candidate.qemu_bin is not None:
@@ -2239,11 +2450,14 @@ def process_art_for_packages(
                     str(active_candidate.path),
                     f"--dex-file={pkg}",
                     f"--oat-file={odex_tmp}",
+                    f"--oat-location={dev_oat_loc}",
                     f"--output-vdex={vdex_tmp}",
                     f"--instruction-set={env.instruction_set}",
+                    "--instruction-set-features=default",
                     f"--compiler-filter={opts.compiler_filter}",
                     f"--boot-image={boot_image}",
                     f"--android-root={sys_root}",
+                    "--runtime-arg", "-Xnorelocate",
                     "--runtime-arg", "-Xms64m",
                     "--runtime-arg", "-Xmx512m",
                 ])
@@ -2256,30 +2470,38 @@ def process_art_for_packages(
                 if opts.avoid_storing_invocation:
                     cmd.append("--avoid-storing-invocation")
 
+                pkg_t0 = time.monotonic()
+                _append_debug_log(f"[COMPILE-CMD {idx}/{total}] {' '.join(cmd)}")
                 try:
-                    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120, env=sub_env, check=False)
+                    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180, env=sub_env, check=False)
                 except (OSError, subprocess.TimeoutExpired) as exc:
                     for tf in (odex_tmp, vdex_tmp, art_tmp):
                         tf.unlink(missing_ok=True)
                     result.failed_packages.append(rel_pkg)
                     msg = f"dex2oat timeout/erreur pour {pkg.name} ({exc}) : laissé sans oat/ (repli sûr)."
                     result.warnings.append(msg)
-                    _log(f"[FALLBACK] {rel_pkg} — {exc}")
+                    _log(f"[FALLBACK {idx}/{total}] {rel_pkg} — {exc}")
                     _emit(idx, total, f"Repli sûr ({idx}/{total}) : {pkg.name}")
                     continue
 
+                pkg_dt = round(time.monotonic() - pkg_t0, 2)
                 ok_valid, valid_reason = _verify_art_outputs(odex_tmp, vdex_tmp)
                 if proc.returncode != 0 or not ok_valid:
                     for tf in (odex_tmp, vdex_tmp, art_tmp):
                         tf.unlink(missing_ok=True)
                     result.failed_packages.append(rel_pkg)
+                    err_lines = _filter_noise_lines((proc.stdout or "") + "\\n" + (proc.stderr or ""))
+                    detail_err = " | ".join(err_lines[-4:])
                     reason = valid_reason if proc.returncode == 0 else f"code {proc.returncode}"
                     msg = f"dex2oat a échoué pour {pkg.name} ({reason}) : laissé en purge sûre."
                     result.warnings.append(msg)
-                    _log(f"[FALLBACK] {rel_pkg} — {reason}")
+                    _append_debug_log(f"[COMPILE-ERR {idx}/{total}] {rel_pkg} rc={proc.returncode} {pkg_dt}s\\n{proc.stderr or ''}")
+                    _log(f"[FALLBACK {idx}/{total}] {rel_pkg} — {reason} ({pkg_dt}s){(' | ' + detail_err) if detail_err else ''}")
                 else:
                     os.replace(odex_tmp, odex)
                     os.replace(vdex_tmp, vdex)
+                    odex_sz = odex.stat().st_size
+                    vdex_sz = vdex.stat().st_size
                     result.rebuilt_files.append(str(odex.relative_to(project_root)))
                     result.rebuilt_files.append(str(vdex.relative_to(project_root)))
                     result.validated_files += 2
@@ -2289,7 +2511,7 @@ def process_art_for_packages(
                         result.validated_files += 1
                     else:
                         art_tmp.unlink(missing_ok=True)
-                    _log(f"[COMPILÉ {idx}/{total}] {rel_pkg} · ELF/vdex vérifiés OK")
+                    _log(f"[COMPILÉ {idx}/{total}] {rel_pkg} · odex={odex_sz}o vdex={vdex_sz}o ({pkg_dt}s) OK")
                 _emit(idx, total, f"Traitement ({idx}/{total}) : {pkg.name}")
     finally:
         if temp_apex_ctx is not None:
@@ -2326,6 +2548,7 @@ def run_art_maintenance(
     sync_mio: bool = True,
     backup: bool = True,
     progress: ProgressFn | None = None,
+    log_cb: LogFn | None = None,
 ) -> ArtResult:
     """Travaille directement sur place dans le projet cible (miroir ou projet sélectionné)."""
     from src.core.mio_sync import detect_mio_partitions, detect_partition_fs_type, synchronize_partition
@@ -2344,7 +2567,7 @@ def run_art_maintenance(
         host_art_dir=opts.host_art_dir,
     )
     pkgs = collect_project_packages(project_root, partitions)
-    res = process_art_for_packages(project_root, pkgs, effective_opts, progress=progress)
+    res = process_art_for_packages(project_root, pkgs, effective_opts, progress=progress, log_cb=log_cb)
 
     if action == "purge":
         # Purge aussi les résidus oat/ orphelins qui ne correspondent plus à un APK/JAR présent
@@ -4195,6 +4418,7 @@ class PipelineWorker(QThread):
 class ArtWorker(QThread):
     done = Signal(bool, object, str)
     progress = Signal(int, int, str)
+    log_line = Signal(str)
 
     def __init__(
         self,
@@ -4226,6 +4450,7 @@ class ArtWorker(QThread):
                     sync_mio=True,
                     backup=True,
                     progress=lambda d, t, m: self.progress.emit(d, t, m),
+                    log_cb=lambda line: self.log_line.emit(line),
                 )
                 self.done.emit(True, {"kind": self.action, "res": res}, "")
         except Exception as exc:
@@ -4914,10 +5139,13 @@ class MioSignWindow(QMainWindow):
         self.btn_art_rebuild.clicked.connect(lambda: self._start_art("rebuild"))
         self.btn_art_copy = QPushButton("Copier log")
         self.btn_art_copy.clicked.connect(lambda: QApplication.clipboard().setText(self.art_log.toPlainText()))
+        self.btn_art_export = QPushButton("Exporter .log")
+        self.btn_art_export.clicked.connect(self._export_art_log)
         act_row.addWidget(self.btn_art_purge)
         act_row.addWidget(self.btn_art_rebuild)
         act_row.addStretch(1)
         act_row.addWidget(self.btn_art_copy)
+        act_row.addWidget(self.btn_art_export)
         cp_lay.addLayout(act_row)
 
         self.art_progress = QProgressBar()
@@ -4946,17 +5174,32 @@ class MioSignWindow(QMainWindow):
             if _valid_dir(self.art_proj_edit.text()) is not None:
                 self._start_art("scan")
 
+    def _export_art_log(self) -> None:
+        out, _ = QFileDialog.getSaveFileName(self, "Exporter le log Cache ART", "miosign-art.log", "Logs (*.log *.txt)")
+        if out:
+            Path(out).write_text(self.art_log.toPlainText(), encoding="utf-8")
+
+    def _append_art_log(self, line: str) -> None:
+        self.art_log.append(line)
+        bar = self.art_log.verticalScrollBar()
+        if bar is not None:
+            bar.setValue(bar.maximum())
+
     def _start_art(self, action: str) -> None:
         proj = _valid_dir(self.art_proj_edit.text())
         if proj is None:
             QMessageBox.warning(self, "Dossier introuvable", "Sélectionne un projet Mio-Kitchen valide pour Cache ART.")
             return
         self._set_busy(True)
+        self._art_streamed = action != "scan"
         self.art_progress.setValue(0)
         self.art_progress.setFormat("Analyse en cours…" if action == "scan" else "Traitement ART en cours…")
+        if action == "rebuild":
+            self._append_art_log(f"--- Démarrage régénération ART ({proj.name}) ---")
         worker = ArtWorker(proj, action, self.art_include_boot.isChecked(), self.art_dex2oat_edit.text())
         self._active_worker = worker
         worker.progress.connect(self._on_art_progress)
+        worker.log_line.connect(self._append_art_log)
         worker.done.connect(self._on_art_done)
         worker.start()
 
@@ -4969,7 +5212,7 @@ class MioSignWindow(QMainWindow):
         self._set_busy(False)
         if not ok:
             self.art_progress.setFormat("Erreur")
-            self.art_log.append(f"[ERREUR] {err}")
+            self._append_art_log(f"[ERREUR] {err}")
             QMessageBox.warning(self, "Erreur Cache ART", err)
             return
         kind = payload.get("kind")
@@ -4977,7 +5220,7 @@ class MioSignWindow(QMainWindow):
             env = payload["env"]
             self.art_progress.setValue(100)
             self.art_progress.setFormat("Scan terminé")
-            self.art_log.append(
+            self._append_art_log(
                 f"[SCAN] root={env.android_root} · SDK={env.api_level or '?'} ({env.instruction_set}) · "
                 f"boot={len(env.boot_images)} · classpaths={len(env.classpath_files)} · "
                 f"profils={len(env.profile_files)} · oat={env.oat_files_count} · "
@@ -4985,24 +5228,25 @@ class MioSignWindow(QMainWindow):
             )
             if env.candidates:
                 for cand in env.candidates[:6]:
-                    self.art_log.append(f"  [DETECT:{cand.status}] {cand.path} — {cand.detail}")
+                    self._append_art_log(f"  [DETECT:{cand.status}] {cand.path} — {cand.detail}")
             else:
-                self.art_log.append("  [DETECT] Aucun dex2oat ni conteneur ART trouvé.")
+                self._append_art_log("  [DETECT] Aucun dex2oat ni conteneur ART trouvé.")
         else:
             res = payload["res"]
             self.art_progress.setValue(100)
             self.art_progress.setFormat(
                 f"Terminé ({res.execution_mode}) — {res.elapsed_sec}s"
             )
-            self.art_log.append(
+            self._append_art_log(
                 f"[{str(kind).upper()}] mode={res.mode_used} ({res.execution_mode}) · "
                 f"purgés={len(res.purged_files)} · compilés={len(res.rebuilt_files)} · "
                 f"vérifiés={res.validated_files} · replis={len(res.failed_packages)} · {res.elapsed_sec}s"
             )
-            for line in res.logs[-40:]:
-                self.art_log.append(f"  {line}")
-            for w in res.warnings[:10]:
-                self.art_log.append(f"  [NOTE] {w}")
+            if not getattr(self, "_art_streamed", False):
+                for line in res.logs:
+                    self._append_art_log(f"  {line}")
+            for w in res.warnings[:15]:
+                self._append_art_log(f"  [NOTE] {w}")
 
 
 def main() -> int:
@@ -5416,7 +5660,9 @@ def test_qemu_sysroot_links_android_linker64_and_apexes(tmp_path: Path) -> None:
     ld_cfg = sysroot_out / "linkerconfig" / "ld.config.txt"
     assert ld_cfg.is_file()
     ld_txt = ld_cfg.read_text(encoding="utf-8")
-    assert "dir.default = /" in ld_txt
+    assert "dir.default = " in ld_txt
+    assert "dir.default = /\\n" not in ld_txt
+    assert "dir.apex = /apex" in ld_txt
     assert "namespace.default.isolated = false" in ld_txt
     assert "/apex/com.android.art/lib64" in ld_txt
     assert "/apex/com.android.os.statsd/lib64" in ld_txt
@@ -5477,6 +5723,51 @@ def test_qemu_sysroot_links_android_linker64_and_apexes(tmp_path: Path) -> None:
     assert not ok_w
     assert "libstatssocket.so" in msg_w
     assert "failed to find generated linker configuration" not in msg_w
+
+    # Vérifier que --help contenant 'not found' dans son texte d'aide réussit quand rc == 0
+    help_qemu = tmp_path / "qemu-help.sh"
+    help_qemu.write_text(
+        "#!/bin/sh\\n"
+        "echo '<jemalloc>: MADV_DONTNEED does not work' >&2\\n"
+        "echo 'Usage: dex2oat --dex-file=FILE (skip if profile not found)' >&2\\n"
+        "exit 0\\n",
+        encoding="utf-8",
+    )
+    help_qemu.chmod(0o755)
+    cand_help = Dex2OatCandidate(
+        path=fake_dex,
+        source="apex_archive",
+        elf_arch="arm64",
+        executable=True,
+        needs_qemu=True,
+        qemu_bin=help_qemu,
+        status="ready_qemu",
+    )
+    ok_h, msg_h = _probe_dex2oat_runnable(cand_help, sys_root, qemu_sysroot=sysroot_out, android_data_dir=data_dir)
+    assert ok_h, f"Expected usage help containing 'not found' to pass when rc=0, got: {msg_h}"
+
+    # Vérifier _select_boot_image et _compute_device_oat_location
+    from src.core.art_cache import ArtEnvironment, _compute_device_oat_location, _select_boot_image
+
+    boot_arm = tmp_path / "system" / "system" / "framework" / "arm" / "boot.art"
+    boot_arm64 = tmp_path / "system" / "system" / "framework" / "arm64" / "boot.art"
+    boot_arm.parent.mkdir(parents=True, exist_ok=True)
+    boot_arm64.parent.mkdir(parents=True, exist_ok=True)
+    boot_arm.write_bytes(b"arm")
+    boot_arm64.write_bytes(b"arm64")
+    env_sel = ArtEnvironment(
+        api_level=36,
+        instruction_set="arm64",
+        android_root="system/system",
+        boot_images=[
+            "system/system/framework/arm/boot.art",
+            "system/system/framework/arm64/boot.art",
+        ],
+    )
+    chosen, _ = _select_boot_image(tmp_path, sys_root, env_sel, ArtOptions())
+    assert chosen == boot_arm64
+    dev_loc = _compute_device_oat_location(tmp_path, tmp_path / "system" / "system" / "app" / "Demo" / "Demo.apk", "arm64")
+    assert dev_loc == "/system/app/Demo/oat/arm64/Demo.odex"
 `;
 }
 
