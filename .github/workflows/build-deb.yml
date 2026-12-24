@@ -80,7 +80,7 @@ jobs:
       - name: Installer nfpm & outils système de build
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends binutils patchelf unzip curl jq libxcb-cursor0
+          sudo apt-get install -y --no-install-recommends binutils patchelf unzip curl jq libxcb-cursor0 qemu-user-static
           curl -fsSL https://github.com/goreleaser/nfpm/releases/download/v2.41.1/nfpm_2.41.1_Linux_x86_64.tar.gz \
             | sudo tar -xz -C /usr/local/bin nfpm
 
@@ -144,6 +144,8 @@ jobs:
             exit 1
           fi
           dist_stage/runtime/jre/bin/java -Xmx256m -jar dist_stage/tools/apksigner.jar --version
+          test -x dist_stage/tools/qemu-aarch64-static
+          dist_stage/tools/qemu-aarch64-static --version | head -n 1
           du -sh dist_stage/* dist_stage/app/miosign dist_stage/tools dist_stage/runtime/jre
 
       - name: Construire le paquet .deb 100% offline

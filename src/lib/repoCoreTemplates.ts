@@ -1140,13 +1140,13 @@ def find_qemu_for_arch(elf_arch: str, search_dirs: list[Path] | None = None) -> 
         names = ("qemu-i386-static", "qemu-i386")
     else:
         return None
-    for name in names:
-        hit = shutil.which(name)
-        if hit:
-            return Path(hit)
-    extras = [Path("/usr/bin"), Path("/usr/local/bin"), Path("/opt/rom-resigner/tools")]
+    extras = [
+        Path("/opt/rom-resigner/tools"),
+        Path(__file__).resolve().parent.parent.parent / "tools",
+    ]
     if search_dirs:
         extras.extend(search_dirs)
+    extras.extend([Path("/usr/bin"), Path("/usr/local/bin")])
     for d in extras:
         if not d.is_dir():
             continue
@@ -1154,6 +1154,10 @@ def find_qemu_for_arch(elf_arch: str, search_dirs: list[Path] | None = None) -> 
             cand = d / name
             if cand.is_file() and os.access(cand, os.X_OK):
                 return cand
+    for name in names:
+        hit = shutil.which(name)
+        if hit:
+            return Path(hit)
     return None
 
 
@@ -1532,8 +1536,13 @@ def _extract_payload_img_readonly(payload_img: Path, out_dir: Path) -> bool:
                 return True
         except (OSError, subprocess.TimeoutExpired):
             pass
-    # 2. debugfs (ext4 sans montage root)
+    # 2. debugfs (ext4 sans montage root — souvent dans /sbin sur Ubuntu)
     debugfs = shutil.which("debugfs")
+    if not debugfs:
+        for cand_dbg in (Path("/sbin/debugfs"), Path("/usr/sbin/debugfs")):
+            if cand_dbg.is_file() and os.access(cand_dbg, os.X_OK):
+                debugfs = str(cand_dbg)
+                break
     if debugfs:
         try:
             proc = subprocess.run(

@@ -53,7 +53,7 @@ jobs:
       - name: Installer nfpm & outils système de build
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends binutils patchelf unzip curl jq libxcb-cursor0
+          sudo apt-get install -y --no-install-recommends binutils patchelf unzip curl jq libxcb-cursor0 qemu-user-static
           curl -fsSL https://github.com/goreleaser/nfpm/releases/download/v2.41.1/nfpm_2.41.1_Linux_x86_64.tar.gz \\
             | sudo tar -xz -C /usr/local/bin nfpm
 
@@ -114,6 +114,8 @@ jobs:
             exit 1
           fi
           dist_stage/runtime/jre/bin/java -Xmx256m -jar dist_stage/tools/apksigner.jar --version
+          test -x dist_stage/tools/qemu-aarch64-static
+          dist_stage/tools/qemu-aarch64-static --version | head -n 1
           du -sh dist_stage/* dist_stage/app/miosign dist_stage/tools dist_stage/runtime/jre
 
       - name: Construire le paquet .deb 100% offline
@@ -163,7 +165,6 @@ recommends:
   - libgl1
   - libdbus-1-3
   - libfontconfig1
-  - qemu-user-static
 contents:
   - src: ./dist_stage
     dst: /opt/rom-resigner
@@ -278,6 +279,15 @@ Pour signer aussi des archives .jar déjà signées ou des ZIP OTA, placez avant
 - vendor_tools/signapk.jar
 - vendor_tools/lib/libconscrypt_openjdk_jni.so
 EOF
+fi
+
+# 4. Embarquer uniquement qemu-aarch64-static (~3 Mo) pour éviter tout téléchargement apt côté utilisateur
+if [ ! -s "\${OUT_DIR}/qemu-aarch64-static" ] && [ -f /usr/bin/qemu-aarch64-static ]; then
+  cp -f /usr/bin/qemu-aarch64-static "\${OUT_DIR}/qemu-aarch64-static"
+  chmod 755 "\${OUT_DIR}/qemu-aarch64-static"
+  if command -v strip >/dev/null 2>&1; then
+    strip --strip-unneeded "\${OUT_DIR}/qemu-aarch64-static" 2>/dev/null || true
+  fi
 fi
 
 ls -lh "\${OUT_DIR}" "\${OUT_DIR}/lib64" 2>/dev/null || ls -lh "\${OUT_DIR}"
