@@ -602,17 +602,89 @@ def extract_primary_cert_identity(
     return v1_hex, sha_list, schemes
 
 
+def _zipalign_env(zipalign_bin: Path) -> dict[str, str]:
+    """Ajoute tools/lib64 et tools/lib à LD_LIBRARY_PATH uniquement pour zipalign (libc++.so)."""
+    env = os.environ.copy()
+    tools_dir = zipalign_bin.resolve().parent
+    extra_dirs = [str(tools_dir / "lib64"), str(tools_dir / "lib"), str(tools_dir)]
+    existing = env.get("LD_LIBRARY_PATH", "")
+    if existing:
+        extra_dirs.append(existing)
+    env["LD_LIBRARY_PATH"] = ":".join(extra_dirs)
+    return env
+
+
+def _format_size_kb(num_bytes: int) -> str:
+    if num_bytes >= 1024 * 1024:
+        return f"{num_bytes / (1024 * 1024):.1f} Mo"
+    return f"{num_bytes / 1024:.0f} Ko"
+
+
+@dataclass
+class SignResult:
+    used_16k: bool
+    align_verified: bool
+    size_before: int
+    size_after: int
+    elapsed_ms: int
+    schemes: list[str]
+
+
+def probe_signing_tools(cfg: SignConfig) -> list[str]:
+    """Vérifie java, apksigner.jar et zipalign (dont libc++.so) AVANT de cloner le miroir."""
+    issues: list[str] = []
+
+    if not cfg.java_bin.is_file():
+        issues.append(f"Java introuvable : {cfg.java_bin}")
+    else:
+        proc = subprocess.run([str(cfg.java_bin), "-version"], capture_output=True, text=True, check=False)
+        if proc.returncode != 0:
+            issues.append(f"Java inutilisable ({cfg.java_bin}) : {(proc.stderr or proc.stdout).strip()}")
+
+    if not cfg.apksigner_jar.is_file():
+        issues.append(f"apksigner.jar introuvable : {cfg.apksigner_jar}")
+    elif cfg.java_bin.is_file():
+        proc = subprocess.run(
+            [str(cfg.java_bin), "-Xmx256m", "-jar", str(cfg.apksigner_jar), "--version"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            issues.append(f"apksigner.jar inutilisable : {(proc.stderr or proc.stdout).strip()}")
+
+    if cfg.page_align_4k:
+        if not cfg.zipalign_bin.is_file():
+            issues.append(f"zipalign introuvable : {cfg.zipalign_bin}")
+        else:
+            proc = subprocess.run(
+                [str(cfg.zipalign_bin)],
+                capture_output=True,
+                text=True,
+                env=_zipalign_env(cfg.zipalign_bin),
+                check=False,
+            )
+            combined = f"{proc.stdout}\\n{proc.stderr}"
+            if "error while loading shared libraries" in combined or "cannot open shared object file" in combined:
+                issues.append(f"zipalign (bibliothèque manquante) : {combined.strip()}")
+
+    return issues
+
+
 def _run_zipalign(zipalign_bin: Path, src: Path, dst: Path, *, prefer_16k: bool = True) -> bool:
     """Alignement 16 Ko (-P 16) pour Android 15/16/17, repli propre sur -p -f 4. Retourne True si 16K utilisé."""
+    env = _zipalign_env(zipalign_bin)
     if prefer_16k:
         cmd_16k = [str(zipalign_bin), "-p", "-P", "16", "-f", "4", str(src), str(dst)]
-        proc = subprocess.run(cmd_16k, capture_output=True, text=True, check=False)
+        proc = subprocess.run(cmd_16k, capture_output=True, text=True, env=env, check=False)
         if proc.returncode == 0 and dst.exists():
             return True
+        if "error while loading shared libraries" in proc.stderr:
+            raise RuntimeError(f"Échec zipalign sur {src}: {proc.stderr.strip()}")
     cmd_4k = [str(zipalign_bin), "-p", "-f", "4", str(src), str(dst)]
-    proc2 = subprocess.run(cmd_4k, capture_output=True, text=True, check=False)
+    proc2 = subprocess.run(cmd_4k, capture_output=True, text=True, env=env, check=False)
     if proc2.returncode != 0 or not dst.exists():
-        raise RuntimeError(f"Échec zipalign sur {src}: {proc2.stderr.strip()}")
+        raise RuntimeError(f"Échec zipalign sur {src}: {proc2.stderr.strip() or proc2.stdout.strip()}")
     return False
 
 
@@ -623,7 +695,7 @@ def verify_zipalign(zipalign_bin: Path, apk_path: Path, *, used_16k: bool) -> bo
     if used_16k:
         cmd.extend(["-P", "16"])
     cmd.extend(["4", str(apk_path)])
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    proc = subprocess.run(cmd, capture_output=True, text=True, env=_zipalign_env(zipalign_bin), check=False)
     return proc.returncode == 0
 
 
@@ -634,8 +706,11 @@ def sign_package_atomic(
     key_pk8: Path,
     *,
     is_jar: bool = False,
-) -> None:
+) -> SignResult:
     """Aligne, signe et vérifie un APK/JAR dans un dossier temporaire puis remplace de façon atomique."""
+    import time
+
+    started = time.monotonic()
     if not cert_pem.is_file() or not key_pk8.is_file():
         raise FileNotFoundError(f"Paire de clés introuvable : {cert_pem} / {key_pk8}")
     if target_path.suffix.lower() in (".apex", ".capex"):
@@ -643,6 +718,7 @@ def sign_package_atomic(
             f"Refus de signer {target_path.name} avec apksigner : risque de bootloop apexd (utiliser apexer + avbtool)."
         )
 
+    size_before = target_path.stat().st_size
     x509.load_pem_x509_certificate(cert_pem.read_bytes())
 
     with tempfile.TemporaryDirectory(prefix="miosign_") as tmp:
@@ -659,10 +735,11 @@ def sign_package_atomic(
             input_for_sign = aligned_path
 
         if is_jar:
+            lib_paths = f"{cfg.conscrypt_lib_dir}:{cfg.conscrypt_lib_dir.parent / 'lib64'}"
             cmd = [
                 str(cfg.java_bin),
                 f"-Xmx{max(256, cfg.jvm_heap_mb)}m",
-                f"-Djava.library.path={cfg.conscrypt_lib_dir}",
+                f"-Djava.library.path={lib_paths}",
                 "-jar",
                 str(cfg.signapk_jar),
                 str(cert_pem),
@@ -698,9 +775,12 @@ def sign_package_atomic(
         if not zipfile.is_zipfile(signed_path):
             raise RuntimeError(f"Archive signée invalide pour {target_path}")
 
+        align_verified = True
         if not is_jar:
-            if cfg.page_align_4k and not verify_zipalign(cfg.zipalign_bin, signed_path, used_16k=used_16k):
-                raise RuntimeError(f"Vérification zipalign échouée après signature sur {target_path}")
+            if cfg.page_align_4k:
+                align_verified = verify_zipalign(cfg.zipalign_bin, signed_path, used_16k=used_16k)
+                if not align_verified:
+                    raise RuntimeError(f"Vérification zipalign échouée après signature sur {target_path}")
             ver = subprocess.run(
                 [
                     str(cfg.java_bin),
@@ -717,9 +797,32 @@ def sign_package_atomic(
             if ver.returncode != 0:
                 raise RuntimeError(f"Vérification post-signature échouée pour {target_path}: {ver.stderr.strip()}")
 
+        size_after = signed_path.stat().st_size
         staged = target_path.with_suffix(target_path.suffix + ".miosign_new")
         shutil.copy2(signed_path, staged)
         os.replace(staged, target_path)
+
+    active_schemes: list[str] = []
+    if is_jar:
+        active_schemes = ["v1"]
+    else:
+        if cfg.v1:
+            active_schemes.append("v1")
+        if cfg.v2:
+            active_schemes.append("v2")
+        if cfg.v3 or cfg.v3_1:
+            active_schemes.append("v3.1" if cfg.v3_1 else "v3")
+        if cfg.v4:
+            active_schemes.append("v4")
+    elapsed_ms = int((time.monotonic() - started) * 1000)
+    return SignResult(
+        used_16k=used_16k,
+        align_verified=align_verified,
+        size_before=size_before,
+        size_after=size_after,
+        elapsed_ms=elapsed_ms,
+        schemes=active_schemes,
+    )
 `;
 }
 
@@ -1691,13 +1794,13 @@ def update_mac_permissions_signatures(
 }
 
 export function buildPipelinePy(): string {
-  return `"""Pipeline complet MioSign : Miroir -> Graphe de confiance -> Garde-fou -> Signature parallèle -> SELinux/otacerts -> ART -> Sync Mio-Kitchen."""
+  return `"""Pipeline complet MioSign : Probe outils -> Miroir -> Graphe de confiance -> Garde-fou -> Signature parallèle -> SELinux/otacerts -> ART -> Sync Mio-Kitchen."""
 
 from __future__ import annotations
 
 import json
-import os
 import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -1719,6 +1822,7 @@ from src.core.signer import (
     SignConfig,
     extract_primary_cert_identity,
     has_existing_signature,
+    probe_signing_tools,
     sign_package_atomic,
 )
 from src.core.trust_chain import (
@@ -1730,6 +1834,13 @@ from src.core.trust_chain import (
 )
 
 LogFn = Callable[[str], None]
+ProgressFn = Callable[[int, int, str, dict[str, int]], None]
+
+
+def _fmt_bytes(num: int) -> str:
+    if num >= 1024 * 1024:
+        return f"{num / (1024 * 1024):.1f} Mo"
+    return f"{num / 1024:.0f} Ko"
 
 
 @dataclass
@@ -1741,9 +1852,11 @@ class PipelineSummary:
     partitions: list[str] = field(default_factory=list)
     partition_fs_types: dict[str, str] = field(default_factory=dict)
     signed_count: int = 0
+    failed_count: int = 0
     skipped_unsigned_jars: int = 0
     skipped_apex_count: int = 0
     skipped_oem_count: int = 0
+    elapsed_sec: float = 0.0
     role_counts: dict[str, int] = field(default_factory=dict)
     split_shared_uids: list[str] = field(default_factory=list)
     broken_sig_perm_links: list[str] = field(default_factory=list)
@@ -1764,6 +1877,8 @@ def scan_trust_graph(
     keep_oem_untouched: bool = True,
 ):
     """Analyse complète en lecture seule : partitions, SAR, mac_permissions, manifestes AXML et certificats v1/v2/v3."""
+    import os
+
     partitions = detect_mio_partitions(project_root)
     mac_files = find_all_mac_permissions(project_root, partitions)
     mac_rules = build_mac_rule_index(mac_files)
@@ -1827,23 +1942,66 @@ def run_full_pipeline(
     keep_oem_untouched: bool = True,
     dry_run: bool = False,
     backup: bool = True,
+    verbose_oem: bool = False,
     log: LogFn = print,
+    progress: ProgressFn | None = None,
 ) -> PipelineSummary:
-    target_root = project_root
-    mirror_created = False
-    if output_mode == "mirror" and not dry_run:
-        mirror_dst = output_project or project_root.with_name(f"{project_root.name}_miosign")
-        target_root = create_mio_mirror(project_root, mirror_dst, overwrite=overwrite_mirror)
-        mirror_created = True
-        log(f"[MIROIR] Projet Mio-Kitchen cloné (100% symlinks vérifiés) : {target_root}")
+    t_start = time.monotonic()
+
+    def _emit_progress(done: int, total: int, phase: str, summary_obj: PipelineSummary) -> None:
+        if progress is not None:
+            progress(
+                done,
+                total,
+                phase,
+                {
+                    "signed": summary_obj.signed_count,
+                    "oem": summary_obj.skipped_oem_count,
+                    "apex": summary_obj.skipped_apex_count,
+                    "errors": summary_obj.failed_count + len(summary_obj.errors),
+                    "elapsed": int(time.monotonic() - t_start),
+                },
+            )
 
     summary = PipelineSummary(
         dry_run=dry_run,
         output_mode=output_mode,
         source_project=str(project_root),
-        working_project=str(target_root),
+        working_project=str(project_root),
     )
 
+    log("[ÉTAPE 1/6] Vérification des outils de signature (java, apksigner.jar, zipalign / libc++.so)…")
+    _emit_progress(2, 100, "Vérification des outils", summary)
+    tool_issues = probe_signing_tools(sign_cfg)
+    if tool_issues and not dry_run:
+        for issue in tool_issues:
+            summary.errors.append(issue)
+            log(f"[BLOCAGE] {issue}")
+        summary.elapsed_sec = round(time.monotonic() - t_start, 2)
+        _emit_progress(100, 100, "Arrêté (outil manquant)", summary)
+        return summary
+    if tool_issues and dry_run:
+        for issue in tool_issues:
+            summary.warnings.append(issue)
+            log(f"[ALERTE] {issue}")
+    else:
+        log("[OK] Outils vérifiés : java, apksigner.jar et zipalign opérationnels.")
+
+    target_root = project_root
+    mirror_created = False
+    if output_mode == "mirror" and not dry_run:
+        mirror_dst = output_project or project_root.with_name(f"{project_root.name}_miosign")
+        log(f"[ÉTAPE 2/6] Création du projet miroir vers {mirror_dst}…")
+        _emit_progress(8, 100, "Clonage du miroir", summary)
+        target_root = create_mio_mirror(project_root, mirror_dst, overwrite=overwrite_mirror)
+        mirror_created = True
+        summary.working_project = str(target_root)
+        log(f"[MIROIR] Projet Mio-Kitchen cloné (100% symlinks vérifiés) : {target_root}")
+    else:
+        log("[ÉTAPE 2/6] Mode simulation / sur place (pas de clonage miroir).")
+
+    log("[ÉTAPE 3/6] Analyse de la chaîne de confiance (partitions, mac_permissions, AXML, certificats)…")
+    _emit_progress(15, 100, "Analyse chaîne de confiance", summary)
     partitions, mac_files, mac_rules, graph, apex_count = scan_trust_graph(
         target_root, sign_cfg, keep_oem_untouched=keep_oem_untouched
     )
@@ -1858,8 +2016,8 @@ def run_full_pipeline(
 
     art_env = discover_art_environment(target_root, art_opts)
     log(
-        f"[ART-SCAN] root={art_env.android_root} · SDK={art_env.api_level or '?'} · arch={art_env.instruction_set} · "
-        f"boot={len(art_env.boot_images)} · classpaths={len(art_env.classpath_files)} · oat={art_env.oat_files_count}"
+        f"[SCAN] Partitions={', '.join(partitions)} · mac_permissions={len(mac_files)} · "
+        f"APEX protégés={apex_count} · SDK={art_env.api_level or '?'} ({art_env.instruction_set}) · oat={art_env.oat_files_count}"
     )
 
     candidates = [n.path for n in graph.nodes]
@@ -1882,15 +2040,18 @@ def run_full_pipeline(
             msg = f"[{issue.code}] {issue.message}"
             summary.errors.append(msg)
             log(f"[BLOCAGE] {msg}")
+        summary.elapsed_sec = round(time.monotonic() - t_start, 2)
+        _emit_progress(100, 100, "Bloqué par garde-fou", summary)
         return summary
 
     with tempfile.TemporaryDirectory(prefix="miosign_keys_") as key_tmp:
         key_tmp_path = Path(key_tmp)
         if keys_source is None:
-            log("[CLES] Génération de clés aléatoires par rôle pour cette signature…")
+            log("[CLÉ] Génération de clés aléatoires par rôle pour cette signature…")
             generate_full_keyset(key_tmp_path)
             role_keys = load_role_keyset(key_tmp_path, preserve_per_role=preserve_per_role)
         else:
+            log(f"[CLÉ] Chargement du trousseau : {keys_source}")
             role_keys = load_role_keyset(
                 keys_source,
                 preserve_per_role=preserve_per_role,
@@ -1906,30 +2067,62 @@ def run_full_pipeline(
                 continue
             if node.resolved_role is None:
                 summary.skipped_oem_count += 1
-                log(f"[OEM] Conservé intact : {node.rel_path}")
+                if verbose_oem:
+                    log(f"[OEM] Conservé intact (non mappé) : {node.rel_path}")
                 continue
             if node.is_jar and not sign_cfg.signapk_jar.is_file():
                 summary.warnings.append(
                     f"signapk.jar absent : {node.rel_path} conservé intact (déposer signapk.jar dans vendor_tools/)."
                 )
+                log(f"[ALERTE] signapk.jar absent — JAR conservé intact : {node.rel_path}")
                 continue
             pair = role_keys[node.resolved_role]
             if node.old_der_hex:
                 cert_map[node.old_der_hex] = pair.cert_der_hex
             to_sign.append(node)
 
+        total_sign = len(to_sign)
+        log(
+            f"[PLAN] {total_sign} paquet(s) à re-signer · {summary.skipped_oem_count} OEM/GMS conservé(s) · "
+            f"{apex_count} APEX protégé(s) · {summary.skipped_unsigned_jars} JAR non signé(s)"
+        )
+        if not verbose_oem and summary.skipped_oem_count > 0:
+            log("[INFO] Détails individuels [OEM] masqués (active « Journal détaillé » pour tous les voir).")
+
+        log(f"[ÉTAPE 4/6] Signature ({'Simulation Dry-Run' if dry_run else f'{total_sign} paquet(s)'})…")
+        _emit_progress(20, 100, f"Signature 0/{total_sign}", summary)
+
         if dry_run:
-            for node in to_sign:
-                log(f"[DRY-RUN SIGN:{node.resolved_role}] {node.rel_path}")
+            for idx, node in enumerate(to_sign, start=1):
                 summary.signed_count += 1
+                log(f"[DRY-RUN {idx}/{total_sign}] [{node.resolved_role}] {node.rel_path}")
+                pct = 20 + int((idx / max(1, total_sign)) * 60)
+                _emit_progress(pct, 100, f"Simulation {idx}/{total_sign}", summary)
         else:
-            max_workers = max(1, min(sign_cfg.workers, len(to_sign) or 1))
+            def _log_signed(idx: int, node: PackageNode, sr) -> None:
+                align_lbl = "16Ko" if sr.used_16k else "4Ko"
+                schemes_lbl = "/".join(sr.schemes)
+                log(
+                    f"[SIGNÉ {idx}/{total_sign}] [{node.resolved_role}] {node.rel_path} · "
+                    f"{schemes_lbl} · {align_lbl} OK · {_fmt_bytes(sr.size_before)}→{_fmt_bytes(sr.size_after)} · {sr.elapsed_ms} ms"
+                )
+
+            completed = 0
+            max_workers = max(1, min(sign_cfg.workers, total_sign or 1))
             if max_workers == 1:
                 for node in to_sign:
+                    completed += 1
                     pair = role_keys[node.resolved_role]  # type: ignore[index]
-                    sign_package_atomic(sign_cfg, node.path, pair.cert_pem, pair.key_pk8, is_jar=node.is_jar)
-                    log(f"[SIGNED:{node.resolved_role}] {node.rel_path}")
-                    summary.signed_count += 1
+                    try:
+                        sr = sign_package_atomic(sign_cfg, node.path, pair.cert_pem, pair.key_pk8, is_jar=node.is_jar)
+                        summary.signed_count += 1
+                        _log_signed(completed, node, sr)
+                    except Exception as exc:
+                        summary.failed_count += 1
+                        summary.errors.append(f"{node.rel_path}: {exc}")
+                        log(f"[ERREUR {completed}/{total_sign}] {node.rel_path} → {exc}")
+                    pct = 20 + int((completed / max(1, total_sign)) * 60)
+                    _emit_progress(pct, 100, f"Signature {completed}/{total_sign}", summary)
             else:
                 with ThreadPoolExecutor(max_workers=max_workers) as pool:
                     futs = {
@@ -1944,31 +2137,45 @@ def run_full_pipeline(
                         for node in to_sign
                     }
                     for fut in as_completed(futs):
+                        completed += 1
                         node = futs[fut]
-                        fut.result()
-                        log(f"[SIGNED:{node.resolved_role}] {node.rel_path}")
-                        summary.signed_count += 1
+                        try:
+                            sr = fut.result()
+                            summary.signed_count += 1
+                            _log_signed(completed, node, sr)
+                        except Exception as exc:
+                            summary.failed_count += 1
+                            summary.errors.append(f"{node.rel_path}: {exc}")
+                            log(f"[ERREUR {completed}/{total_sign}] {node.rel_path} → {exc}")
+                        pct = 20 + int((completed / max(1, total_sign)) * 60)
+                        _emit_progress(pct, 100, f"Signature {completed}/{total_sign}", summary)
 
         resigned = [n.path for n in to_sign]
 
-        # Mapping 1-à-1 par rôle dans tous les mac_permissions.xml (classique & SAR)
+        log("[ÉTAPE 5/6] Mise à jour SELinux mac_permissions.xml & otacerts.zip…")
+        _emit_progress(84, 100, "Mise à jour SELinux / OTA", summary)
         for old_sig, role in mac_rules.sig_to_role.items():
             if role in role_keys:
                 cert_map[old_sig] = role_keys[role].cert_der_hex
         summary.mac_updates = update_mac_permissions_signatures(mac_files, cert_map, dry_run=dry_run)
-        log(f"[SELINUX] mac_permissions.xml traités (mapping 1-à-1) : {len(summary.mac_updates)}")
+        total_mac_repl = sum(summary.mac_updates.values())
+        log(f"[SELINUX] {len(summary.mac_updates)} fichier(s) mac_permissions.xml · {total_mac_repl} empreinte(s) remplacée(s)")
 
-        # Mise à jour atomique d'otacerts.zip
         summary.otacerts_updated = update_otacerts_zip(target_root, role_keys["releasekey"].cert_pem, dry_run=dry_run)
         if summary.otacerts_updated:
-            log(f"[OTA] otacerts.zip mis à jour : {summary.otacerts_updated}")
+            log(f"[OTA] otacerts.zip mis à jour : {', '.join(summary.otacerts_updated)}")
 
+    log("[ÉTAPE 6/6] Maintenance du cache ART & synchronisation Mio-Kitchen…")
+    _emit_progress(92, 100, "Cache ART & Sync Mio-Kitchen", summary)
     if not dry_run:
         art_res = process_art_for_packages(target_root, resigned, art_opts)
         summary.art_mode_used = art_res.mode_used
         summary.art_purged = len(art_res.purged_files)
         summary.art_rebuilt = len(art_res.rebuilt_files)
         summary.warnings.extend(art_res.warnings)
+        log(f"[ART] mode={art_res.mode_used} · purgés={summary.art_purged} · recompilés={summary.art_rebuilt}")
+        for w in art_res.warnings:
+            log(f"[ALERTE] ART : {w}")
     else:
         summary.art_mode_used = f"{art_opts.mode} (dry-run)"
 
@@ -1983,7 +2190,7 @@ def run_full_pipeline(
         log(
             f"[MIO {part} ({rep.fs_type})] +{len(rep.added_fs)}/-{len(rep.removed_fs)} fs_config · "
             f"+{len(rep.added_contexts)}/-{len(rep.removed_contexts)} contexts · "
-            f"symlinks={rep.preserved_symlinks} · size={rep.new_size_bytes}"
+            f"symlinks={rep.preserved_symlinks} · size={_fmt_bytes(rep.new_size_bytes)}"
         )
 
     if mirror_created:
@@ -1991,15 +2198,25 @@ def run_full_pipeline(
         summary.symlinks_verified = count
         if diffs:
             summary.errors.append(f"Divergence symlinks détectée : {diffs[:5]}")
-        else:
+            log(f"[ERREUR] Divergence symlinks détectée : {diffs[:5]}")
+        elif summary.failed_count == 0:
             marker = target_root / ".miosign_incomplete"
             marker.unlink(missing_ok=True)
+            log(f"[OK] Intégrité du miroir vérifiée : {count} liens symboliques intacts.")
+        else:
+            log(f"[ALERTE] Marqueur .miosign_incomplete conservé ({summary.failed_count} erreur(s) de signature).")
 
+    summary.elapsed_sec = round(time.monotonic() - t_start, 2)
     if not dry_run:
         report_path = target_root / "config" / "miosign_last_report.json"
         report_path.write_text(json.dumps(asdict(summary), indent=2, ensure_ascii=False), encoding="utf-8")
         log(f"[RAPPORT] Enregistré dans {report_path}")
 
+    log(
+        f"[RÉSUMÉ] {summary.signed_count} signé(s) · {summary.skipped_oem_count} OEM/GMS conservé(s) · "
+        f"{summary.skipped_apex_count} APEX · {summary.failed_count} erreur(s) · {summary.elapsed_sec}s · vbmeta intact"
+    )
+    _emit_progress(100, 100, "Terminé" if not summary.errors else "Terminé avec erreurs", summary)
     return summary
 `;
 }
@@ -2512,12 +2729,13 @@ export function buildGuiMainWindowPy(): string {
 
 from __future__ import annotations
 
+import html
 import os
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QThread, Signal
-from PySide6.QtGui import QFont
+from PySide6.QtCore import Qt, QThread, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QFont, QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -2851,6 +3069,7 @@ class KeygenWorker(QThread):
 
 class PipelineWorker(QThread):
     log_line = Signal(str)
+    progress_update = Signal(int, int, str, object)
     done = Signal(bool, str, str)
 
     def __init__(
@@ -2865,6 +3084,7 @@ class PipelineWorker(QThread):
         page_align_16k: bool,
         workers: int,
         dry_run: bool,
+        verbose_oem: bool = False,
     ) -> None:
         super().__init__()
         self.project = project
@@ -2877,6 +3097,7 @@ class PipelineWorker(QThread):
         self.page_align_16k = page_align_16k
         self.workers = workers
         self.dry_run = dry_run
+        self.verbose_oem = verbose_oem
 
     def run(self) -> None:
         try:
@@ -2891,14 +3112,20 @@ class PipelineWorker(QThread):
                 keep_oem_untouched=self.keep_oem_untouched,
                 dry_run=self.dry_run,
                 backup=True,
+                verbose_oem=self.verbose_oem,
                 log=self.log_line.emit,
+                progress=self.progress_update.emit,
             )
             if summary.errors:
-                self.done.emit(False, "\\n".join(summary.errors), summary.working_project)
+                head = "\\n".join(summary.errors[:6])
+                if len(summary.errors) > 6:
+                    head += f"\\n… (+{len(summary.errors) - 6} autre(s) erreur(s) dans le journal)"
+                self.done.emit(False, head, summary.working_project)
             else:
                 msg = (
-                    f"Terminé ({'Simulation' if self.dry_run else summary.output_mode}) : "
-                    f"{summary.signed_count} paquets · symlinks={summary.symlinks_verified} · ART={summary.art_mode_used}"
+                    f"Terminé ({'Simulation' if self.dry_run else summary.output_mode}) en {summary.elapsed_sec}s : "
+                    f"{summary.signed_count} signé(s) · {summary.skipped_oem_count} OEM/GMS · "
+                    f"symlinks={summary.symlinks_verified} · ART={summary.art_mode_used}"
                 )
                 self.done.emit(True, msg, summary.working_project)
         except Exception as exc:
@@ -3368,11 +3595,14 @@ class MioSignWindow(QMainWindow):
         self.sign_keep_oem.setChecked(True)
         self.sign_align_16k = QCheckBox("Alignement 16 Ko")
         self.sign_align_16k.setChecked(True)
+        self.sign_verbose = QCheckBox("Journal détaillé")
+        self.sign_verbose.setChecked(False)
         self.sign_workers = QSpinBox()
         self.sign_workers.setRange(1, 16)
         self.sign_workers.setValue(4)
         checks_row.addWidget(self.sign_keep_oem)
         checks_row.addWidget(self.sign_align_16k)
+        checks_row.addWidget(self.sign_verbose)
         checks_row.addStretch(1)
         checks_row.addWidget(QLabel("Workers :"))
         checks_row.addWidget(self.sign_workers)
@@ -3384,17 +3614,88 @@ class MioSignWindow(QMainWindow):
         self.btn_sign_run = QPushButton("Signer le projet")
         self.btn_sign_run.setObjectName("primaryBtn")
         self.btn_sign_run.clicked.connect(lambda: self._start_pipeline(dry_run=False))
+        self.btn_open_mirror = QPushButton("Ouvrir dossier cible")
+        self.btn_open_mirror.setEnabled(False)
+        self.btn_open_mirror.clicked.connect(self._open_target_folder)
+        self.btn_copy_log = QPushButton("Copier log")
+        self.btn_copy_log.clicked.connect(self._copy_sign_log)
+        self.btn_export_log = QPushButton("Exporter .log")
+        self.btn_export_log.clicked.connect(self._export_sign_log)
         act_row.addWidget(self.btn_dry_run)
         act_row.addWidget(self.btn_sign_run)
         act_row.addStretch(1)
+        act_row.addWidget(self.btn_open_mirror)
+        act_row.addWidget(self.btn_copy_log)
+        act_row.addWidget(self.btn_export_log)
         co_lay.addLayout(act_row)
         lay.addWidget(card_opts)
 
+        # Barre de progression & compteurs live
+        stats_row = QHBoxLayout()
+        self.sign_phase_label = QLabel("En attente")
+        self.sign_phase_label.setObjectName("sectionTitle")
+        self.sign_stats_label = QLabel("Signés : 0  ·  OEM/GMS : 0  ·  APEX : 0  ·  Erreurs : 0  ·  0s")
+        self.sign_stats_label.setObjectName("muted")
+        stats_row.addWidget(self.sign_phase_label)
+        stats_row.addStretch(1)
+        stats_row.addWidget(self.sign_stats_label)
+        lay.addLayout(stats_row)
+
+        self.sign_progress = QProgressBar()
+        self.sign_progress.setRange(0, 100)
+        self.sign_progress.setValue(0)
+        self.sign_progress.setFixedHeight(8)
+        lay.addWidget(self.sign_progress)
+
+        self._sign_raw_logs: list[str] = []
+        self._last_target_dir: str = ""
         self.sign_log = QTextEdit()
         self.sign_log.setObjectName("logBox")
         self.sign_log.setReadOnly(True)
         lay.addWidget(self.sign_log, 1)
         return page
+
+    def _append_sign_log(self, line: str) -> None:
+        self._sign_raw_logs.append(line)
+        esc = html.escape(line)
+        if line.startswith(("[ERREUR", "[BLOCAGE")):
+            color = "#f87171"
+        elif line.startswith(("[OK]", "[SIGNÉ", "[RÉSUMÉ")):
+            color = "#4ade80"
+        elif line.startswith(("[ÉTAPE", "[PLAN", "[MIROIR")):
+            color = "#60a5fa"
+        elif line.startswith(("[ALERTE", "[OEM")):
+            color = "#fbbf24"
+        else:
+            color = "#e2e8f0"
+        self.sign_log.append(f'<span style="color:{color};">{esc}</span>')
+        cursor = self.sign_log.textCursor()
+        cursor.movePosition(QTextCursor.MoveOperation.End)
+        self.sign_log.setTextCursor(cursor)
+
+    def _on_pipeline_progress(self, done: int, total: int, phase: str, stats: dict) -> None:
+        self.sign_progress.setRange(0, max(1, total))
+        self.sign_progress.setValue(done)
+        self.sign_phase_label.setText(f"{phase} ({done}%)")
+        self.sign_stats_label.setText(
+            f"Signés : {stats.get('signed', 0)}  ·  OEM/GMS : {stats.get('oem', 0)}  ·  "
+            f"APEX : {stats.get('apex', 0)}  ·  Erreurs : {stats.get('errors', 0)}  ·  "
+            f"{stats.get('elapsed', 0)}s"
+        )
+
+    def _copy_sign_log(self) -> None:
+        QApplication.clipboard().setText("\\n".join(self._sign_raw_logs))
+
+    def _export_sign_log(self) -> None:
+        if not self._sign_raw_logs:
+            return
+        save_path, _ = QFileDialog.getSaveFileName(self, "Exporter le journal", "miosign.log", "Journal (*.log *.txt)")
+        if save_path:
+            Path(save_path).write_text("\\n".join(self._sign_raw_logs) + "\\n", encoding="utf-8")
+
+    def _open_target_folder(self) -> None:
+        if self._last_target_dir and Path(self._last_target_dir).is_dir():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(self._last_target_dir))
 
     def _toggle_key_row(self) -> None:
         self.key_row_widget.setVisible(self.sign_key_source.currentData() == "import")
@@ -3444,15 +3745,18 @@ class MioSignWindow(QMainWindow):
                 generate_key_bundle(Path(save_path), mode="role_set", algorithm="RSA-4096")
                 keys_source = Path(save_path) if save_path.endswith(".key") else Path(f"{save_path}.key")
                 self.sign_key_edit.setText(str(keys_source))
-                self.sign_log.append(f"[CLÉ] Nouveau trousseau .key créé : {keys_source}")
             except Exception as exc:
                 QMessageBox.warning(self, "Erreur de génération", str(exc))
                 return
 
         out_mode = str(self.sign_out_mode.currentData())
         out_project = proj.with_name(f"{proj.name}_miosign") if out_mode == "mirror" else None
+        self._sign_raw_logs = []
         self.sign_log.clear()
-        self.sign_log.append(f"--- Lancement ({'Dry-Run' if dry_run else out_mode}) sur {proj} ---")
+        self.sign_progress.setValue(0)
+        self.sign_phase_label.setText("Démarrage…")
+        self.sign_stats_label.setText("Signés : 0  ·  OEM/GMS : 0  ·  APEX : 0  ·  Erreurs : 0  ·  0s")
+        self._append_sign_log(f"--- Lancement ({'Dry-Run' if dry_run else out_mode}) sur {proj} ---")
         self._set_busy(True)
         worker = PipelineWorker(
             proj,
@@ -3465,21 +3769,25 @@ class MioSignWindow(QMainWindow):
             self.sign_align_16k.isChecked(),
             int(self.sign_workers.value()),
             dry_run,
+            verbose_oem=self.sign_verbose.isChecked(),
         )
         self._active_worker = worker
-        worker.log_line.connect(self.sign_log.append)
+        worker.log_line.connect(self._append_sign_log)
+        worker.progress_update.connect(self._on_pipeline_progress)
         worker.done.connect(self._on_pipeline_done)
         worker.start()
 
     def _on_pipeline_done(self, ok: bool, msg: str, working_project: str) -> None:
         self._set_busy(False)
         if working_project:
+            self._last_target_dir = working_project
             self.art_proj_edit.setText(working_project)
+            self.btn_open_mirror.setEnabled(Path(working_project).is_dir())
         if ok:
-            self.sign_log.append(f"[OK] {msg}")
+            self._append_sign_log(f"[OK] {msg}")
             QMessageBox.information(self, "MioSign terminé", msg)
         else:
-            self.sign_log.append(f"[ERREUR] {msg}")
+            self._append_sign_log(f"[ERREUR] {msg}")
             QMessageBox.warning(self, "Exécution stoppée", msg)
 
     # ------------------------------------------------------------------ CACHE ART
@@ -3862,5 +4170,50 @@ def test_art_maintenance_purge_in_place(tmp_path: Path) -> None:
     assert not (oat_dir / "Demo.vdex").exists()
     assert not (fw_dir / "boot.art").exists()
     assert len(res.purged_files) >= 3
+
+
+def test_zipalign_env_and_probe_detects_missing_tools(tmp_path: Path) -> None:
+    from src.core.signer import SignConfig, _zipalign_env, probe_signing_tools
+
+    fake_tools = tmp_path / "tools"
+    (fake_tools / "lib64").mkdir(parents=True)
+    (fake_tools / "lib").mkdir(parents=True)
+    fake_zipalign = fake_tools / "zipalign"
+    fake_zipalign.write_bytes(b"")
+    env = _zipalign_env(fake_zipalign)
+    assert str(fake_tools / "lib64") in env["LD_LIBRARY_PATH"]
+    assert str(fake_tools / "lib") in env["LD_LIBRARY_PATH"]
+
+    missing_cfg = SignConfig(
+        java_bin=tmp_path / "no_java",
+        apksigner_jar=tmp_path / "no_apksigner.jar",
+        signapk_jar=tmp_path / "no_signapk.jar",
+        zipalign_bin=tmp_path / "no_zipalign",
+        conscrypt_lib_dir=tmp_path / "no_lib",
+    )
+    issues = probe_signing_tools(missing_cfg)
+    assert len(issues) >= 3
+`;
+}
+
+export function buildLauncherPy(): string {
+  return `"""Point d'entrée unique MioSign (réduit la taille du .deb en évitant de dupliquer Python/cryptography)."""
+
+from __future__ import annotations
+
+import sys
+
+
+def main() -> int:
+    if len(sys.argv) > 1 and sys.argv[1] == "--cli":
+        sys.argv.pop(1)
+        from src.cli import main as cli_main
+        return cli_main()
+    from src.ui.main_window import main as gui_main
+    return gui_main()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
 `;
 }

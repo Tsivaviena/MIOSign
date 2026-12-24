@@ -63,16 +63,58 @@ jobs:
       - name: Récupérer les outils Android (Build-Tools 35.0.0 + vendor_tools/)
         run: bash packaging/scripts/fetch_tools.sh dist_stage/tools
 
-      - name: Compiler les binaires autonomes PyInstaller (CLI + GUI)
+      - name: Compiler le binaire autonome unique PyInstaller (GUI + CLI)
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller
-          pyinstaller --noconfirm --onedir --paths . --name rom-resigner-gui --windowed src/ui/main_window.py
-          pyinstaller --noconfirm --onedir --paths . --name rom-resigner src/cli.py
-          ./dist/rom-resigner/rom-resigner --help
+          pyinstaller --noconfirm --onedir --paths . --name miosign --windowed \\
+            --exclude-module tkinter --exclude-module unittest --exclude-module pydoc --exclude-module test \\
+            --exclude-module PySide6.QtWebEngineCore --exclude-module PySide6.QtWebEngineWidgets \\
+            --exclude-module PySide6.QtWebEngineQuick --exclude-module PySide6.QtQuick \\
+            --exclude-module PySide6.QtQuickWidgets --exclude-module PySide6.QtQuickControls2 \\
+            --exclude-module PySide6.QtQml --exclude-module PySide6.Qt3DCore \\
+            --exclude-module PySide6.Qt3DRender --exclude-module PySide6.Qt3DInput \\
+            --exclude-module PySide6.Qt3DLogic --exclude-module PySide6.Qt3DAnimation \\
+            --exclude-module PySide6.Qt3DExtras --exclude-module PySide6.QtMultimedia \\
+            --exclude-module PySide6.QtMultimediaWidgets --exclude-module PySide6.QtPdf \\
+            --exclude-module PySide6.QtPdfWidgets --exclude-module PySide6.QtSql \\
+            --exclude-module PySide6.QtTest --exclude-module PySide6.QtBluetooth \\
+            --exclude-module PySide6.QtPositioning --exclude-module PySide6.QtSensors \\
+            --exclude-module PySide6.QtSerialPort --exclude-module PySide6.QtPrintSupport \\
+            --exclude-module PySide6.QtCharts --exclude-module PySide6.QtDataVisualization \\
+            --exclude-module PySide6.QtDesigner --exclude-module PySide6.QtHelp \\
+            --exclude-module PySide6.QtNfc --exclude-module PySide6.QtRemoteObjects \\
+            --exclude-module PySide6.QtScxml --exclude-module PySide6.QtStateMachine \\
+            --exclude-module PySide6.QtUiTools --exclude-module PySide6.QtWebChannel \\
+            --exclude-module PySide6.QtWebSockets --exclude-module PySide6.QtOpenGL \\
+            --exclude-module PySide6.QtOpenGLWidgets \\
+            src/main.py
+          # Alléger le bundle Qt6 (traductions inutilisées, QML, bibliothèques GPU/Web)
+          rm -rf dist/miosign/_internal/PySide6/Qt/translations \\
+                 dist/miosign/_internal/PySide6/Qt/qml \\
+                 dist/miosign/_internal/PySide6/Qt/plugins/sqldrivers \\
+                 dist/miosign/_internal/PySide6/Qt/plugins/printsupport \\
+                 dist/miosign/_internal/PySide6/Qt/plugins/multimedia \\
+                 dist/miosign/_internal/PySide6/Qt/plugins/geoservices \\
+                 dist/miosign/_internal/PySide6/Qt/plugins/position \\
+                 dist/miosign/_internal/PySide6/Qt/plugins/sensors \\
+                 dist/miosign/_internal/PySide6/Qt/plugins/texttospeech \\
+                 dist/miosign/_internal/PySide6/Qt/plugins/webengine || true
+          find dist/miosign -name "*.so*" -type f -exec strip --strip-unneeded {} + 2>/dev/null || true
           mkdir -p dist_stage/app
-          cp -r dist/rom-resigner-gui dist_stage/app/gui
-          cp -r dist/rom-resigner dist_stage/app/cli
+          cp -r dist/miosign dist_stage/app/miosign
+
+      - name: Smoke-test des binaires embarqués & taille du staging
+        run: |
+          ./dist_stage/app/miosign/miosign --cli --help >/dev/null
+          ZA_OUT="$(LD_LIBRARY_PATH="dist_stage/tools/lib64:dist_stage/tools/lib" dist_stage/tools/zipalign 2>&1 || true)"
+          if echo "\${ZA_OUT}" | grep -qE "error while loading shared libraries|cannot open shared object file"; then
+            echo "ERREUR : zipalign ne trouve pas ses bibliothèques partagées :" >&2
+            echo "\${ZA_OUT}" >&2
+            exit 1
+          fi
+          dist_stage/runtime/jre/bin/java -Xmx256m -jar dist_stage/tools/apksigner.jar --version
+          du -sh dist_stage/* dist_stage/app/miosign dist_stage/tools dist_stage/runtime/jre
 
       - name: Construire le paquet .deb 100% offline
         env:
@@ -139,6 +181,8 @@ contents:
       mode: 0644
 scripts:
   postinstall: packaging/deb/postinst
+deb:
+  compression: xz
 `;
 }
 
@@ -157,7 +201,7 @@ if [ "\${JAVA_VER}" -ge 21 ] 2>/dev/null; then
 fi
 
 jlink \\
-  --add-modules java.base,java.logging,java.security.jgss,jdk.crypto.ec,java.xml,jdk.zipfs \\
+  --add-modules java.base,java.logging,jdk.crypto.ec,java.xml \\
   --strip-debug \\
   --no-man-pages \\
   --no-header-files \\
@@ -199,11 +243,15 @@ if [ ! -f "\${OUT_DIR}/apksigner.jar" ] || [ ! -f "\${OUT_DIR}/zipalign" ]; then
   chmod 755 "\${OUT_DIR}/zipalign"
   cp -f "\${BT_ROOT}/lib/apksigner.jar" "\${OUT_DIR}/apksigner.jar"
   if [ -d "\${BT_ROOT}/lib64" ]; then
-    cp -f "\${BT_ROOT}/lib64/"* "\${OUT_DIR}/lib/" 2>/dev/null || true
+    mkdir -p "\${OUT_DIR}/lib64"
+    cp -f "\${BT_ROOT}/lib64/"* "\${OUT_DIR}/lib64/" 2>/dev/null || true
+  fi
+  if command -v patchelf >/dev/null 2>&1; then
+    patchelf --set-rpath '\$ORIGIN/lib64:\$ORIGIN/lib' "\${OUT_DIR}/zipalign" || true
   fi
 fi
 
-# 3. Vérification stricte de présence des binaires requis
+# 3. Vérification stricte de présence des binaires requis et du chargement libc++.so
 missing=0
 for required in apksigner.jar zipalign; do
   if [ ! -s "\${OUT_DIR}/\${required}" ]; then
@@ -212,6 +260,13 @@ for required in apksigner.jar zipalign; do
   fi
 done
 if [ "\${missing}" -ne 0 ]; then
+  exit 1
+fi
+
+ZA_CHECK="$(LD_LIBRARY_PATH="\${OUT_DIR}/lib64:\${OUT_DIR}/lib" "\${OUT_DIR}/zipalign" 2>&1 || true)"
+if echo "\${ZA_CHECK}" | grep -qE "error while loading shared libraries|cannot open shared object file"; then
+  echo "ERREUR : zipalign échoue à charger ses bibliothèques partagées (libc++.so) :" >&2
+  echo "\${ZA_CHECK}" >&2
   exit 1
 fi
 
@@ -224,7 +279,7 @@ Pour signer aussi des archives .jar déjà signées ou des ZIP OTA, placez avant
 EOF
 fi
 
-ls -lh "\${OUT_DIR}"
+ls -lh "\${OUT_DIR}" "\${OUT_DIR}/lib64" 2>/dev/null || ls -lh "\${OUT_DIR}"
 `;
 }
 
@@ -259,8 +314,8 @@ Categories=Development;Utility;
 
 export function buildWrappers(): { cli: string; gui: string; postinst: string } {
   return {
-    cli: `#!/usr/bin/env bash\nexec /opt/rom-resigner/app/cli/rom-resigner "$@"\n`,
-    gui: `#!/usr/bin/env bash\nmkdir -p "\${HOME}/.cache/miosign"\nexec /opt/rom-resigner/app/gui/rom-resigner-gui "$@" >> "\${HOME}/.cache/miosign/gui.log" 2>&1\n`,
+    cli: `#!/usr/bin/env bash\nexec /opt/rom-resigner/app/miosign/miosign --cli "$@"\n`,
+    gui: `#!/usr/bin/env bash\nmkdir -p "\${HOME}/.cache/miosign"\nexec /opt/rom-resigner/app/miosign/miosign "$@" >> "\${HOME}/.cache/miosign/gui.log" 2>&1\n`,
     postinst: `#!/usr/bin/env bash\nset -e\ncommand -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q /usr/share/applications || true\n`,
   };
 }

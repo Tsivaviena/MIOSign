@@ -1,5 +1,5 @@
-import { useRef } from 'react';
-import { Download, Play, ShieldAlert, Upload } from 'lucide-react';
+import { useMemo, useRef, useState } from 'react';
+import { Check, Copy, Download, Play, ShieldAlert, Upload } from 'lucide-react';
 import type { BootloopAuditReport, BootloopCheck } from '../lib/bootloopGuard';
 import { parseKeyBundle, type KeyBundle } from '../lib/keyBundle';
 import type { PipelineRunResult } from '../lib/pipelineRunner';
@@ -47,6 +47,8 @@ export function SignerView({
   onDownloadReport,
 }: SignerViewProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [logFilter, setLogFilter] = useState<'all' | 'signed' | 'alerts'>('all');
+  const [copied, setCopied] = useState(false);
 
   const handleFileChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -64,6 +66,41 @@ export function SignerView({
 
   const mirrorPath = keystore.mirrorOutputPath.trim() || `${mioProjectPath}_miosign`;
   const blockers = audit.checks.filter((c) => c.severity === 'blocker');
+
+  const filteredLogs = useMemo(() => {
+    if (!lastRun) return [];
+    if (logFilter === 'signed') {
+      return lastRun.logs.filter((line) =>
+        /^\[(SIGN|SIGNÉ|CLÉS|SELINUX|ART|MIO|VERIFY)/.test(line),
+      );
+    }
+    if (logFilter === 'alerts') {
+      return lastRun.logs.filter((line) =>
+        /\[BLOCAGE\]|\[ERREUR\]|\[APEX\]|\[OEM\]|AVERTISSEMENT|risque|blocage/i.test(line),
+      );
+    }
+    return lastRun.logs;
+  }, [lastRun, logFilter]);
+
+  const handleCopyLogs = async () => {
+    if (!lastRun) return;
+    try {
+      await navigator.clipboard.writeText(lastRun.logs.join('\n'));
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      onError('Impossible de copier le journal dans le presse-papiers.');
+    }
+  };
+
+  const getLogLineClass = (line: string): string => {
+    if (/^\[BLOCAGE\]|^\[ERREUR\]/.test(line)) return 'text-red-300';
+    if (/AVERTISSEMENT|^\[APEX\]/.test(line)) return 'text-amber-300';
+    if (/^\[SIGN:|^\[SIGNÉ/.test(line)) return 'text-emerald-300';
+    if (/^\[VERIFY\]|^\[SELINUX\]|^\[ART\]|^\[MIO\]/.test(line)) return 'text-sky-300';
+    if (/^\[OEM\]/.test(line)) return 'text-slate-400';
+    return 'text-slate-200';
+  };
 
   return (
     <div className="space-y-6">
@@ -295,17 +332,103 @@ export function SignerView({
       {lastRun && (
         <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
           <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-            <h2 className="text-sm font-semibold text-slate-900">
-              {lastRun.dryRun ? 'Résultat simulation' : 'Résultat de signature'}
-            </h2>
-            <span className="text-xs font-mono text-slate-600 tabular-nums">
-              {lastRun.signedCount} signés · {lastRun.updatedMacFiles} mac · {lastRun.purgedOatCount} oat purgés · {lastRun.syncedPartitions} partitions sync
-            </span>
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900">
+                {lastRun.dryRun ? 'Résultat simulation' : 'Résultat de signature'}
+              </h2>
+              <p className="text-xs text-slate-500 font-mono mt-0.5 truncate max-w-xl">
+                {lastRun.targetProjectPath}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs">
+                {(
+                  [
+                    { id: 'all', label: `Tout (${lastRun.logs.length})` },
+                    { id: 'signed', label: 'Signés' },
+                    { id: 'alerts', label: 'Alertes' },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setLogFilter(tab.id)}
+                    className={`rounded-md px-2.5 py-1 font-medium transition-colors whitespace-nowrap ${
+                      logFilter === tab.id
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={handleCopyLogs}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+              >
+                {copied ? (
+                  <>
+                    <Check className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+                    Copié
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+                    Copier le journal
+                  </>
+                )}
+              </button>
+            </div>
           </div>
-          <div className="bg-slate-950 text-slate-200 p-4 font-mono text-xs leading-relaxed max-h-64 overflow-y-auto space-y-1">
-            {lastRun.logs.map((line, i) => (
-              <div key={i}>{line}</div>
-            ))}
+
+          <div className="grid grid-cols-2 sm:grid-cols-5 divide-x divide-y sm:divide-y-0 divide-slate-100 border-b border-slate-200 bg-slate-50/70">
+            <div className="px-4 py-2.5">
+              <div className="text-[11px] font-medium text-slate-500">Signés</div>
+              <div className="text-base font-semibold font-mono tabular-nums text-emerald-700">
+                {lastRun.signedCount}
+              </div>
+            </div>
+            <div className="px-4 py-2.5">
+              <div className="text-[11px] font-medium text-slate-500">OEM / GMS conservés</div>
+              <div className="text-base font-semibold font-mono tabular-nums text-slate-800">
+                {lastRun.skippedOemCount}
+              </div>
+            </div>
+            <div className="px-4 py-2.5">
+              <div className="text-[11px] font-medium text-slate-500">APEX protégés</div>
+              <div className="text-base font-semibold font-mono tabular-nums text-amber-700">
+                {lastRun.skippedApexCount}
+              </div>
+            </div>
+            <div className="px-4 py-2.5">
+              <div className="text-[11px] font-medium text-slate-500">mac_permissions</div>
+              <div className="text-base font-semibold font-mono tabular-nums text-sky-700">
+                {lastRun.updatedMacFiles}
+              </div>
+            </div>
+            <div className="px-4 py-2.5 col-span-2 sm:col-span-1">
+              <div className="text-[11px] font-medium text-slate-500">oat purgés</div>
+              <div className="text-base font-semibold font-mono tabular-nums text-slate-800">
+                {lastRun.purgedOatCount}
+              </div>
+            </div>
+          </div>
+
+          <div
+            data-testid="signer-live-log"
+            className="bg-slate-950 p-4 font-mono text-xs leading-relaxed max-h-72 overflow-y-auto space-y-1"
+          >
+            {filteredLogs.length === 0 ? (
+              <div className="text-slate-400">Aucune ligne ne correspond à ce filtre.</div>
+            ) : (
+              filteredLogs.map((line, i) => (
+                <div key={i} className={`whitespace-pre-wrap break-words ${getLogLineClass(line)}`}>
+                  {line}
+                </div>
+              ))
+            )}
           </div>
         </section>
       )}
