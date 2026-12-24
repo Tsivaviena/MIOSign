@@ -1460,9 +1460,165 @@ def find_dex2oat_binary(opts: ArtOptions, project_root: Path | None = None) -> P
     return None
 
 
-def _build_dex2oat_env(dex2oat_bin: Path, sys_root: Path | None = None, extra_lib_dirs: list[Path] | None = None) -> dict[str, str]:
-    """Construit un LD_LIBRARY_PATH isolé uniquement pour le sous-processus dex2oat."""
+def _safe_symlink(link_path: Path, target: Path) -> None:
+    """Crée un lien symbolique propre en lecture seule (aucune copie de données)."""
+    link_path.parent.mkdir(parents=True, exist_ok=True)
+    if link_path.exists() or link_path.is_symlink():
+        try:
+            link_path.unlink()
+        except OSError:
+            return
+    try:
+        link_path.symlink_to(target)
+    except OSError:
+        pass
+
+
+def _find_android_linker(
+    elf_arch: str,
+    sys_root: Path | None,
+    apex_dirs: dict[str, Path] | None = None,
+    project_root: Path | None = None,
+) -> Path | None:
+    """Localise linker64/linker Android réel (pas un lien cassé vers /apex)."""
+    linker_names = ("linker64",) if elf_arch == "arm64" else ("linker",)
+    candidates: list[Path] = []
+    if apex_dirs and "runtime" in apex_dirs:
+        rt_dir = apex_dirs["runtime"]
+        for name in linker_names:
+            candidates.append(rt_dir / "bin" / name)
+    if project_root is not None:
+        for apex_root in (
+            project_root / "system" / "system" / "apex",
+            project_root / "system" / "apex",
+            project_root / "apex",
+        ):
+            if not apex_root.is_dir():
+                continue
+            try:
+                for item in sorted(apex_root.iterdir()):
+                    if item.is_dir() and item.name.lower().startswith("com.android.runtime"):
+                        for name in linker_names:
+                            candidates.append(item / "bin" / name)
+            except OSError:
+                continue
+    if sys_root is not None:
+        for name in linker_names:
+            candidates.append(sys_root / "bin" / name)
+            candidates.append(sys_root / "bin" / "bootstrap" / name)
+    for cand in candidates:
+        try:
+            if cand.is_file() and inspect_elf_arch(cand) == elf_arch:
+                try:
+                    cand.chmod(cand.stat().st_mode | 0o111)
+                except OSError:
+                    pass
+                return cand
+        except OSError:
+            continue
+    return None
+
+
+def _build_qemu_android_sysroot(
+    sysroot_dir: Path,
+    elf_arch: str,
+    sys_root: Path | None,
+    project_root: Path | None,
+    apex_dirs: dict[str, Path] | None = None,
+) -> tuple[Path | None, Path | None, list[str]]:
+    """Construit un sysroot virtuel par liens symboliques pour qemu-aarch64-static -L."""
+    notes: list[str] = []
+    linker = _find_android_linker(elf_arch, sys_root, apex_dirs, project_root)
+    if linker is None:
+        return None, None, ["linker Android introuvable (com.android.runtime / system/bin)"]
+
+    sysroot_dir.mkdir(parents=True, exist_ok=True)
+    linker_name = "linker64" if elf_arch == "arm64" else "linker"
+    _safe_symlink(sysroot_dir / "system" / "bin" / linker_name, linker)
+    notes.append(f"{linker_name}={linker.name}")
+
+    # Si l'autre linker (32/64) existe au même endroit, l'exposer aussi
+    alt_name = "linker" if linker_name == "linker64" else "linker64"
+    alt_cand = linker.parent / alt_name
+    if alt_cand.is_file():
+        _safe_symlink(sysroot_dir / "system" / "bin" / alt_name, alt_cand)
+
+    if sys_root is not None and sys_root.is_dir():
+        for entry in ("lib64", "lib", "framework", "etc", "build.prop"):
+            src = sys_root / entry
+            if src.exists():
+                _safe_symlink(sysroot_dir / "system" / entry, src)
+        # Exposer les APEX déjà décompressés sous sys_root/apex/
+        apex_parent = sys_root / "apex"
+        if apex_parent.is_dir():
+            try:
+                for item in apex_parent.iterdir():
+                    if item.is_dir() and item.name.startswith("com.android."):
+                        _safe_symlink(sysroot_dir / "apex" / item.name, item)
+            except OSError:
+                pass
+
+    if project_root is not None:
+        for part in ("system_ext", "product", "vendor", "odm"):
+            src_part = project_root / part
+            if src_part.is_dir():
+                _safe_symlink(sysroot_dir / part, src_part)
+
+    # Les APEX extraits en lecture seule écrasent les liens éventuels incomplets
+    apex_map = {
+        "art": "com.android.art",
+        "runtime": "com.android.runtime",
+        "i18n": "com.android.i18n",
+        "conscrypt": "com.android.conscrypt",
+        "tzdata": "com.android.tzdata",
+    }
+    if apex_dirs:
+        for key, apex_name in apex_map.items():
+            d = apex_dirs.get(key)
+            if d is not None and d.is_dir():
+                _safe_symlink(sysroot_dir / "apex" / apex_name, d)
+                notes.append(f"apex={apex_name}")
+
+    return sysroot_dir, linker, notes
+
+
+def _build_dex2oat_env(
+    dex2oat_bin: Path,
+    sys_root: Path | None = None,
+    extra_lib_dirs: list[Path] | None = None,
+    *,
+    qemu_sysroot: Path | None = None,
+    elf_arch: str = "arm64",
+    android_data_dir: Path | None = None,
+) -> dict[str, str]:
+    """Construit un environnement isolé pour dex2oat (natif ou Android via qemu -L)."""
     env = os.environ.copy()
+    if qemu_sysroot is not None:
+        # Ne jamais mélanger le LD_LIBRARY_PATH hôte x86_64 dans linker64 Android arm64
+        lib_base = "lib64" if elf_arch == "arm64" else "lib"
+        android_libs = [
+            f"/apex/com.android.art/{lib_base}",
+            f"/apex/com.android.runtime/{lib_base}/bionic",
+            f"/apex/com.android.runtime/{lib_base}",
+            f"/apex/com.android.i18n/{lib_base}",
+            f"/apex/com.android.conscrypt/{lib_base}",
+            f"/system/{lib_base}",
+            f"/system_ext/{lib_base}",
+            f"/product/{lib_base}",
+            f"/vendor/{lib_base}",
+        ]
+        env["LD_LIBRARY_PATH"] = ":".join(android_libs)
+        env["ANDROID_ROOT"] = "/system"
+        env["ANDROID_ART_ROOT"] = "/apex/com.android.art"
+        env["ANDROID_RUNTIME_ROOT"] = "/apex/com.android.runtime"
+        env["ANDROID_I18N_ROOT"] = "/apex/com.android.i18n"
+        env["ANDROID_TZDATA_ROOT"] = "/apex/com.android.tzdata"
+        if android_data_dir is not None:
+            android_data_dir.mkdir(parents=True, exist_ok=True)
+            env["ANDROID_DATA"] = str(android_data_dir)
+        env.pop("LD_PRELOAD", None)
+        return env
+
     lib_dirs: list[str] = []
     candidates = [
         dex2oat_bin.parent.parent / "lib64",
@@ -1490,6 +1646,9 @@ def _probe_dex2oat_runnable(
     candidate: Dex2OatCandidate,
     sys_root: Path | None = None,
     extra_lib_dirs: list[Path] | None = None,
+    *,
+    qemu_sysroot: Path | None = None,
+    android_data_dir: Path | None = None,
 ) -> tuple[bool, str]:
     """Pré-test rapide (--help / --version, timeout 10s) avant toute compilation réelle."""
     if not candidate.path.is_file():
@@ -1499,8 +1658,17 @@ def _probe_dex2oat_runnable(
         if candidate.qemu_bin is None:
             return False, f"binaire {candidate.elf_arch} mais émulateur qemu-{candidate.elf_arch} absent"
         cmd.append(str(candidate.qemu_bin))
+        if qemu_sysroot is not None:
+            cmd.extend(["-L", str(qemu_sysroot)])
     cmd.extend([str(candidate.path), "--help"])
-    env = _build_dex2oat_env(candidate.path, sys_root, extra_lib_dirs)
+    env = _build_dex2oat_env(
+        candidate.path,
+        sys_root,
+        extra_lib_dirs,
+        qemu_sysroot=qemu_sysroot if candidate.needs_qemu else None,
+        elf_arch=candidate.elf_arch,
+        android_data_dir=android_data_dir,
+    )
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=10, env=env, check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -1518,21 +1686,27 @@ def _probe_dex2oat_runnable(
     return False, " / ".join(snippet) if snippet else f"code {proc.returncode}"
 
 
-def _extract_payload_img_readonly(payload_img: Path, out_dir: Path) -> bool:
-    """Extrait un apex_payload.img (ext4 ou erofs) en lecture seule via debugfs, dump.erofs ou 7z."""
+def _payload_has_expected_content(out_dir: Path, require_dex2oat: bool) -> bool:
+    if require_dex2oat:
+        return (out_dir / "bin").is_dir() and any((out_dir / "bin").glob("dex2oat*"))
+    return any((out_dir / sub).is_dir() for sub in ("bin", "lib64", "lib", "etc"))
+
+
+def _extract_payload_img_readonly(payload_img: Path, out_dir: Path, *, require_dex2oat: bool = True) -> bool:
+    """Extrait un apex_payload.img (ext4 ou erofs) en lecture seule via 7z, debugfs ou dump.erofs."""
     out_dir.mkdir(parents=True, exist_ok=True)
     # 1. 7z (gère souvent ext4 directement sans root)
     seven_z = shutil.which("7z") or shutil.which("7zz")
     if seven_z:
         try:
             proc = subprocess.run(
-                [seven_z, "x", "-y", f"-o{out_dir}", str(payload_img), "bin/dex2oat*", "lib64/*", "lib/*", "etc/*", "javalib/*"],
+                [seven_z, "x", "-y", f"-o{out_dir}", str(payload_img), "bin/*", "lib64/*", "lib/*", "etc/*", "javalib/*"],
                 capture_output=True,
                 text=True,
                 timeout=60,
                 check=False,
             )
-            if proc.returncode == 0 and any((out_dir / "bin").glob("dex2oat*")):
+            if proc.returncode == 0 and _payload_has_expected_content(out_dir, require_dex2oat):
                 return True
         except (OSError, subprocess.TimeoutExpired):
             pass
@@ -1552,15 +1726,30 @@ def _extract_payload_img_readonly(payload_img: Path, out_dir: Path) -> bool:
                 timeout=60,
                 check=False,
             )
-            if proc.returncode == 0 and (out_dir / "bin").is_dir() and any((out_dir / "bin").glob("dex2oat*")):
+            if proc.returncode == 0 and _payload_has_expected_content(out_dir, require_dex2oat):
+                return True
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    # 3. extract.erofs si présent sur la machine (APEX format EROFS)
+    extract_erofs = shutil.which("extract.erofs")
+    if extract_erofs:
+        try:
+            proc = subprocess.run(
+                [extract_erofs, "-i", str(payload_img), "-x", "-o", str(out_dir)],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+            if proc.returncode == 0 and _payload_has_expected_content(out_dir, require_dex2oat):
                 return True
         except (OSError, subprocess.TimeoutExpired):
             pass
     return False
 
 
-def _extract_apex_readonly(apex_path: Path, out_dir: Path) -> Path | None:
-    """Extrait com.android.art.capex / .apex vers out_dir en lecture seule sans modifier l'original."""
+def _extract_apex_readonly(apex_path: Path, out_dir: Path, *, require_dex2oat: bool = True) -> Path | None:
+    """Extrait com.android.*.capex / .apex vers out_dir en lecture seule sans modifier l'original."""
     if not apex_path.is_file():
         return None
     try:
@@ -1583,7 +1772,16 @@ def _extract_apex_readonly(apex_path: Path, out_dir: Path) -> Path | None:
                         payload_img = ztmp_path / "apex_payload.img"
             if payload_img is None or not payload_img.is_file():
                 return None
-            if _extract_payload_img_readonly(payload_img, out_dir):
+            if _extract_payload_img_readonly(payload_img, out_dir, require_dex2oat=require_dex2oat):
+                if not require_dex2oat:
+                    for lk in ("linker64", "linker"):
+                        lk_path = out_dir / "bin" / lk
+                        if lk_path.is_file():
+                            try:
+                                lk_path.chmod(lk_path.stat().st_mode | 0o111)
+                            except OSError:
+                                pass
+                    return out_dir
                 for name in ("dex2oat64", "dex2oat", "dex2oat32"):
                     cand = out_dir / "bin" / name
                     if cand.is_file():
@@ -1766,8 +1964,38 @@ def process_art_for_packages(
                     result.purged_files.append(stale.relative_to(project_root).as_posix())
 
     active_candidate: Dex2OatCandidate | None = None
+    active_sysroot: Path | None = None
+    active_data_dir: Path | None = None
     extra_lib_dirs: list[Path] = []
     temp_apex_ctx: tempfile.TemporaryDirectory[str] | None = None
+
+    def _ensure_temp_ctx() -> Path:
+        nonlocal temp_apex_ctx
+        if temp_apex_ctx is None:
+            temp_apex_ctx = tempfile.TemporaryDirectory(prefix="miosign_art_apex_")
+        return Path(temp_apex_ctx.name)
+
+    def _prepare_support_apexes(base_tmp: Path) -> dict[str, Path]:
+        extracted: dict[str, Path] = {}
+        for extra_rel, label in (
+            *[(r, "runtime") for r in env.runtime_apex_files[:1]],
+            *[(r, "i18n") for r in env.i18n_apex_files[:1]],
+        ):
+            extra_ap = project_root / extra_rel
+            out_sub = base_tmp / label
+            if extra_ap.is_dir():
+                extracted[label] = extra_ap
+                continue
+            if extra_ap.is_file():
+                if (out_sub / "lib64").is_dir() or (out_sub / "bin").is_dir():
+                    extracted[label] = out_sub
+                    continue
+                _log(f"[APEX] Extraction lecture seule de {extra_ap.name} (linker/libs)…")
+                if _extract_apex_readonly(extra_ap, out_sub, require_dex2oat=False) is not None:
+                    extracted[label] = out_sub
+                else:
+                    _log(f"[APEX] Impossible d'extraire {extra_ap.name} (7z/debugfs/extract.erofs).")
+        return extracted
 
     try:
         if opts.mode == "rebuild_dex2oat":
@@ -1779,22 +2007,15 @@ def process_art_for_packages(
                 if cand.source == "apex_archive":
                     if cand.needs_qemu and cand.qemu_bin is None:
                         continue
-                    if temp_apex_ctx is None:
-                        temp_apex_ctx = tempfile.TemporaryDirectory(prefix="miosign_art_apex_")
-                    base_tmp = Path(temp_apex_ctx.name)
+                    base_tmp = _ensure_temp_ctx()
                     _log(f"[APEX] Extraction lecture seule de {cand.path.name}…")
-                    extracted_bin = _extract_apex_readonly(cand.path, base_tmp / "art")
+                    art_dir = base_tmp / "art"
+                    extracted_bin = _extract_apex_readonly(cand.path, art_dir, require_dex2oat=True)
                     if extracted_bin is None:
-                        _log(f"[APEX] Échec extraction {cand.path.name} (7z/debugfs requis pour apex_payload.img).")
+                        _log(f"[APEX] Échec extraction {cand.path.name} (7z/debugfs/extract.erofs requis pour apex_payload.img).")
                         continue
-                    # Extrait aussi com.android.runtime / com.android.i18n si présents pour les libs Bionic/ICU
-                    for extra_rel, label in (
-                        *[(r, "runtime") for r in env.runtime_apex_files[:1]],
-                        *[(r, "i18n") for r in env.i18n_apex_files[:1]],
-                    ):
-                        extra_ap = project_root / extra_rel
-                        if extra_ap.is_file():
-                            _extract_apex_readonly(extra_ap, base_tmp / label)
+                    apex_dirs = _prepare_support_apexes(base_tmp)
+                    apex_dirs["art"] = art_dir
                     for sub in ("art/lib64", "runtime/lib64/bionic", "runtime/lib64", "i18n/lib64"):
                         lib_d = base_tmp / sub
                         if lib_d.is_dir():
@@ -1809,18 +2030,70 @@ def process_art_for_packages(
                         status="ready_qemu" if cand.needs_qemu else "ready_native",
                         detail=f"Extrait en lecture seule depuis {cand.path.name}",
                     )
-                    ok_probe, probe_msg = _probe_dex2oat_runnable(extracted_cand, sys_root, extra_lib_dirs)
+                    cand_sysroot: Path | None = None
+                    cand_data_dir: Path | None = None
+                    if extracted_cand.needs_qemu:
+                        cand_data_dir = base_tmp / "android_data"
+                        cand_sysroot, _, sys_notes = _build_qemu_android_sysroot(
+                            base_tmp / "sysroot",
+                            extracted_cand.elf_arch,
+                            sys_root,
+                            project_root,
+                            apex_dirs,
+                        )
+                        if sys_notes:
+                            _log(f"[SYSROOT] {' · '.join(sys_notes)}")
+                        if cand_sysroot is None:
+                            _log(f"[PROBE] Rejeté ({extracted_cand.path.name}) : sysroot linker introuvable.")
+                            continue
+                    ok_probe, probe_msg = _probe_dex2oat_runnable(
+                        extracted_cand,
+                        sys_root,
+                        extra_lib_dirs,
+                        qemu_sysroot=cand_sysroot,
+                        android_data_dir=cand_data_dir,
+                    )
                     if ok_probe:
                         active_candidate = extracted_cand
+                        active_sysroot = cand_sysroot
+                        active_data_dir = cand_data_dir
                         _log(f"[PROBE] OK sur {extracted_cand.path} ({extracted_cand.detail})")
                         break
                     _log(f"[PROBE] Rejeté ({extracted_cand.path.name}) : {probe_msg}")
                     continue
 
                 if cand.status in ("ready_native", "ready_qemu"):
-                    ok_probe, probe_msg = _probe_dex2oat_runnable(cand, sys_root, extra_lib_dirs)
+                    cand_sysroot = None
+                    cand_data_dir = None
+                    if cand.needs_qemu:
+                        base_tmp = _ensure_temp_ctx()
+                        apex_dirs = _prepare_support_apexes(base_tmp)
+                        if cand.path.parent.name == "bin" and (cand.path.parent.parent / "lib64").is_dir():
+                            apex_dirs["art"] = cand.path.parent.parent
+                        cand_data_dir = base_tmp / "android_data"
+                        cand_sysroot, _, sys_notes = _build_qemu_android_sysroot(
+                            base_tmp / "sysroot",
+                            cand.elf_arch,
+                            sys_root,
+                            project_root,
+                            apex_dirs,
+                        )
+                        if sys_notes:
+                            _log(f"[SYSROOT] {' · '.join(sys_notes)}")
+                        if cand_sysroot is None:
+                            _log(f"[PROBE] Rejeté ({cand.path.name}) : sysroot linker introuvable.")
+                            continue
+                    ok_probe, probe_msg = _probe_dex2oat_runnable(
+                        cand,
+                        sys_root,
+                        extra_lib_dirs,
+                        qemu_sysroot=cand_sysroot,
+                        android_data_dir=cand_data_dir,
+                    )
                     if ok_probe:
                         active_candidate = cand
+                        active_sysroot = cand_sysroot
+                        active_data_dir = cand_data_dir
                         _log(f"[PROBE] OK sur {cand.path} ({cand.detail})")
                         break
                     _log(f"[PROBE] Rejeté ({cand.path}) : {probe_msg}")
@@ -1830,7 +2103,7 @@ def process_art_for_packages(
                     warn = (
                         f"dex2oat64 détecté dans {env.art_apex_files[0]} (arm64), mais aucun émulateur qemu-aarch64 "
                         "ou dex2oat x86_64 exécutable n'a été trouvé : bascule automatique en purge_safe "
-                        "(zéro risque de bootloop). Installe qemu-user-static pour activer la régénération interne."
+                        "(zéro risque de bootloop). Vérifie la présence de /opt/rom-resigner/tools/qemu-aarch64-static."
                     )
                 else:
                     warn = (
@@ -1848,7 +2121,14 @@ def process_art_for_packages(
 
         total = len(resigned_packages)
         sub_env = (
-            _build_dex2oat_env(active_candidate.path, sys_root, extra_lib_dirs)
+            _build_dex2oat_env(
+                active_candidate.path,
+                sys_root,
+                extra_lib_dirs,
+                qemu_sysroot=active_sysroot,
+                elf_arch=active_candidate.elf_arch,
+                android_data_dir=active_data_dir,
+            )
             if active_candidate is not None
             else None
         )
@@ -1882,6 +2162,8 @@ def process_art_for_packages(
                 cmd: list[str] = []
                 if active_candidate.needs_qemu and active_candidate.qemu_bin is not None:
                     cmd.append(str(active_candidate.qemu_bin))
+                    if active_sysroot is not None:
+                        cmd.extend(["-L", str(active_sysroot)])
                 cmd.extend([
                     str(active_candidate.path),
                     f"--dex-file={pkg}",
@@ -5015,6 +5297,84 @@ def test_verify_art_outputs_and_apex_detection(tmp_path: Path) -> None:
     odex.write_bytes(b"\\x7fELF" + b"\\x00" * 32)
     ok_good, _ = _verify_art_outputs(odex, vdex)
     assert ok_good
+
+
+def test_qemu_sysroot_links_android_linker64_and_apexes(tmp_path: Path) -> None:
+    import struct
+    from src.core.art_cache import (
+        Dex2OatCandidate,
+        _build_dex2oat_env,
+        _build_qemu_android_sysroot,
+        _payload_has_expected_content,
+        _probe_dex2oat_runnable,
+    )
+
+    arm_hdr = b"\\x7fELF" + bytes([2, 1, 1, 0]) + b"\\x00" * 8 + struct.pack("<HH", 2, 0xB7) + b"\\x00" * 16
+    rt_dir = tmp_path / "rt"
+    (rt_dir / "bin").mkdir(parents=True)
+    (rt_dir / "lib64" / "bionic").mkdir(parents=True)
+    linker = rt_dir / "bin" / "linker64"
+    linker.write_bytes(arm_hdr)
+    art_dir = tmp_path / "art"
+    (art_dir / "lib64").mkdir(parents=True)
+    i18n_dir = tmp_path / "i18n"
+    (i18n_dir / "lib64").mkdir(parents=True)
+
+    sys_root = tmp_path / "system" / "system"
+    (sys_root / "lib64").mkdir(parents=True)
+    (sys_root / "bin").mkdir(parents=True)
+    # Lien cassé Android /system/bin/linker64 -> /apex/com.android.runtime/bin/linker64 doit être ignoré
+    (sys_root / "bin" / "linker64").symlink_to("/apex/com.android.runtime/bin/linker64")
+
+    assert _payload_has_expected_content(rt_dir, require_dex2oat=False)
+    assert not _payload_has_expected_content(rt_dir, require_dex2oat=True)
+
+    sysroot_out, found_linker, notes = _build_qemu_android_sysroot(
+        tmp_path / "sysroot",
+        "arm64",
+        sys_root,
+        tmp_path,
+        {"art": art_dir, "runtime": rt_dir, "i18n": i18n_dir},
+    )
+    assert sysroot_out is not None and found_linker == linker
+    assert (sysroot_out / "system" / "bin" / "linker64").resolve() == linker.resolve()
+    assert (sysroot_out / "apex" / "com.android.art").resolve() == art_dir.resolve()
+    assert (sysroot_out / "apex" / "com.android.runtime").resolve() == rt_dir.resolve()
+    assert (sysroot_out / "apex" / "com.android.i18n").resolve() == i18n_dir.resolve()
+    assert any("linker64=" in n for n in notes)
+
+    data_dir = tmp_path / "data"
+    env = _build_dex2oat_env(
+        art_dir / "bin" / "dex2oat64",
+        sys_root,
+        qemu_sysroot=sysroot_out,
+        elf_arch="arm64",
+        android_data_dir=data_dir,
+    )
+    assert "/apex/com.android.art/lib64" in env["LD_LIBRARY_PATH"]
+    assert "/apex/com.android.runtime/lib64/bionic" in env["LD_LIBRARY_PATH"]
+    assert env["ANDROID_ROOT"] == "/system"
+    assert env["ANDROID_DATA"] == str(data_dir)
+    assert data_dir.is_dir()
+
+    # Vérifier que _probe_dex2oat_runnable passe bien -L <sysroot> à qemu
+    fake_qemu = tmp_path / "qemu-fake.sh"
+    fake_qemu.write_text("#!/bin/sh\\nif [ \\"$1\\" = \\"-L\\" ]; then echo \\"dex2oat usage: $2\\"; exit 0; fi\\nexit 2\\n", encoding="utf-8")
+    fake_qemu.chmod(0o755)
+    fake_dex = art_dir / "bin" / "dex2oat64"
+    fake_dex.parent.mkdir(parents=True, exist_ok=True)
+    fake_dex.write_bytes(arm_hdr)
+    cand = Dex2OatCandidate(
+        path=fake_dex,
+        source="apex_archive",
+        elf_arch="arm64",
+        executable=True,
+        needs_qemu=True,
+        qemu_bin=fake_qemu,
+        status="ready_qemu",
+    )
+    ok, msg = _probe_dex2oat_runnable(cand, sys_root, qemu_sysroot=sysroot_out, android_data_dir=data_dir)
+    assert ok, f"Expected probe ok with -L sysroot, got: {msg}"
 `;
 }
 
