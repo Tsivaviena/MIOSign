@@ -1570,6 +1570,7 @@ def _build_qemu_android_sysroot(
         "runtime": "com.android.runtime",
         "i18n": "com.android.i18n",
         "conscrypt": "com.android.conscrypt",
+        "statsd": "com.android.os.statsd",
         "tzdata": "com.android.tzdata",
     }
     if apex_dirs:
@@ -1578,6 +1579,36 @@ def _build_qemu_android_sysroot(
             if d is not None and d.is_dir():
                 _safe_symlink(sysroot_dir / "apex" / apex_name, d)
                 notes.append(f"apex={apex_name}")
+
+    # Config Bionic minimale pour éliminer l'avertissement /linkerconfig/ld.config.txt
+    lib_base = "lib64" if elf_arch == "arm64" else "lib"
+    search_paths = [
+        f"/apex/com.android.art/{lib_base}",
+        f"/apex/com.android.runtime/{lib_base}/bionic",
+        f"/apex/com.android.runtime/{lib_base}",
+        f"/apex/com.android.i18n/{lib_base}",
+        f"/apex/com.android.conscrypt/{lib_base}",
+        f"/apex/com.android.os.statsd/{lib_base}",
+        f"/system/{lib_base}",
+        f"/system_ext/{lib_base}",
+        f"/product/{lib_base}",
+        f"/vendor/{lib_base}",
+    ]
+    ld_cfg_path = sysroot_dir / "linkerconfig" / "ld.config.txt"
+    ld_cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    ld_lines = [
+        "dir.default = /",
+        "",
+        "[default]",
+        "namespace.default.isolated = false",
+        "namespace.default.visible = true",
+        f"namespace.default.search.paths = {search_paths[0]}",
+        *[f"namespace.default.search.paths += {sp}" for sp in search_paths[1:]],
+        "namespace.default.permitted.paths = /",
+        "",
+    ]
+    ld_cfg_path.write_text("\\n".join(ld_lines), encoding="utf-8")
+    notes.append("ld.config.txt")
 
     return sysroot_dir, linker, notes
 
@@ -1602,6 +1633,7 @@ def _build_dex2oat_env(
             f"/apex/com.android.runtime/{lib_base}",
             f"/apex/com.android.i18n/{lib_base}",
             f"/apex/com.android.conscrypt/{lib_base}",
+            f"/apex/com.android.os.statsd/{lib_base}",
             f"/system/{lib_base}",
             f"/system_ext/{lib_base}",
             f"/product/{lib_base}",
@@ -1674,16 +1706,32 @@ def _probe_dex2oat_runnable(
     except (OSError, subprocess.TimeoutExpired) as exc:
         return False, str(exc)
     combined = (proc.stdout or "") + "\\n" + (proc.stderr or "")
-    if "error while loading shared libraries" in combined or "cannot open shared object file" in combined:
-        return False, combined.strip().splitlines()[0]
-    if "cannot locate symbol" in combined or "CANNOT LINK EXECUTABLE" in combined:
-        return False, combined.strip().splitlines()[0]
+    meaningful = [
+        ln.strip()
+        for ln in combined.splitlines()
+        if ln.strip() and "failed to find generated linker configuration" not in ln
+    ]
+    key_markers = (
+        "CANNOT LINK EXECUTABLE",
+        "not found",
+        "cannot locate symbol",
+        "error while loading shared libraries",
+        "cannot open shared object file",
+        "No such file",
+        "Permission denied",
+        "FATAL",
+        "Aborted",
+        "Segmentation fault",
+    )
+    fatal_lines = [ln for ln in meaningful if any(mk in ln for mk in key_markers)]
+    if fatal_lines:
+        return False, " | ".join(fatal_lines[:4])
     if proc.returncode in (0, 1) and ("dex2oat" in combined.lower() or "usage:" in combined.lower() or "--dex-file" in combined.lower()):
         return True, "OK"
     if proc.returncode == 0:
         return True, "OK"
-    snippet = combined.strip().splitlines()[:2]
-    return False, " / ".join(snippet) if snippet else f"code {proc.returncode}"
+    snippet = meaningful[:4]
+    return False, " | ".join(snippet) if snippet else f"code {proc.returncode}"
 
 
 def _payload_has_expected_content(out_dir: Path, require_dex2oat: bool) -> bool:
@@ -1977,10 +2025,33 @@ def process_art_for_packages(
 
     def _prepare_support_apexes(base_tmp: Path) -> dict[str, Path]:
         extracted: dict[str, Path] = {}
-        for extra_rel, label in (
+        targets: list[tuple[str, str]] = [
             *[(r, "runtime") for r in env.runtime_apex_files[:1]],
             *[(r, "i18n") for r in env.i18n_apex_files[:1]],
+        ]
+        seen_labels = {lbl for _, lbl in targets}
+        for apex_root in (
+            project_root / "system" / "system" / "apex",
+            project_root / "system" / "apex",
+            project_root / "system_ext" / "apex",
+            project_root / "apex",
         ):
+            if not apex_root.is_dir():
+                continue
+            try:
+                items = sorted(apex_root.iterdir())
+            except OSError:
+                continue
+            for item in items:
+                lname = item.name.lower()
+                for prefix, label in (
+                    ("com.android.os.statsd", "statsd"),
+                    ("com.android.conscrypt", "conscrypt"),
+                ):
+                    if label not in seen_labels and lname.startswith(prefix):
+                        targets.append((item.relative_to(project_root).as_posix(), label))
+                        seen_labels.add(label)
+        for extra_rel, label in targets:
             extra_ap = project_root / extra_rel
             out_sub = base_tmp / label
             if extra_ap.is_dir():
@@ -5342,6 +5413,13 @@ def test_qemu_sysroot_links_android_linker64_and_apexes(tmp_path: Path) -> None:
     assert (sysroot_out / "apex" / "com.android.runtime").resolve() == rt_dir.resolve()
     assert (sysroot_out / "apex" / "com.android.i18n").resolve() == i18n_dir.resolve()
     assert any("linker64=" in n for n in notes)
+    ld_cfg = sysroot_out / "linkerconfig" / "ld.config.txt"
+    assert ld_cfg.is_file()
+    ld_txt = ld_cfg.read_text(encoding="utf-8")
+    assert "dir.default = /" in ld_txt
+    assert "namespace.default.isolated = false" in ld_txt
+    assert "/apex/com.android.art/lib64" in ld_txt
+    assert "/apex/com.android.os.statsd/lib64" in ld_txt
 
     data_dir = tmp_path / "data"
     env = _build_dex2oat_env(
@@ -5375,6 +5453,30 @@ def test_qemu_sysroot_links_android_linker64_and_apexes(tmp_path: Path) -> None:
     )
     ok, msg = _probe_dex2oat_runnable(cand, sys_root, qemu_sysroot=sysroot_out, android_data_dir=data_dir)
     assert ok, f"Expected probe ok with -L sysroot, got: {msg}"
+
+    # Vérifier que l'erreur réelle après linker: Warning est bien conservée
+    warn_qemu = tmp_path / "qemu-warn.sh"
+    warn_qemu.write_text(
+        "#!/bin/sh\\n"
+        "echo 'linker: Warning: failed to find generated linker configuration from \\"/linkerconfig/ld.config.txt\\"' >&2\\n"
+        "echo 'CANNOT LINK EXECUTABLE \\"dex2oat64\\": library \\"libstatssocket.so\\" not found' >&2\\n"
+        "exit 1\\n",
+        encoding="utf-8",
+    )
+    warn_qemu.chmod(0o755)
+    cand_warn = Dex2OatCandidate(
+        path=fake_dex,
+        source="apex_archive",
+        elf_arch="arm64",
+        executable=True,
+        needs_qemu=True,
+        qemu_bin=warn_qemu,
+        status="ready_qemu",
+    )
+    ok_w, msg_w = _probe_dex2oat_runnable(cand_warn, sys_root, qemu_sysroot=sysroot_out, android_data_dir=data_dir)
+    assert not ok_w
+    assert "libstatssocket.so" in msg_w
+    assert "failed to find generated linker configuration" not in msg_w
 `;
 }
 
