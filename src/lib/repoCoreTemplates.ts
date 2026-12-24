@@ -1755,6 +1755,28 @@ def _build_qemu_android_sysroot(
     return sysroot_dir, linker, notes
 
 
+def _build_android_bootclasspath(
+    sys_root: Path | None,
+    art_apex_dir: Path | None = None,
+) -> tuple[str, set[str]]:
+    """Construit le BOOTCLASSPATH minimal validé (RC=0) depuis art/javalib + framework."""
+    entries: list[str] = []
+    jar_names: set[str] = set()
+    art_jars = ("core-oj.jar", "core-libart.jar", "okhttp.jar", "bouncycastle.jar", "apache-xml.jar")
+    if art_apex_dir is not None and (art_apex_dir / "javalib").is_dir():
+        for name in art_jars:
+            if (art_apex_dir / "javalib" / name).is_file():
+                entries.append(f"/apex/com.android.art/javalib/{name}")
+                jar_names.add(name.lower())
+    fw_jars = ("framework.jar", "framework-graphics.jar", "ext.jar", "telephony-common.jar")
+    if sys_root is not None and (sys_root / "framework").is_dir():
+        for name in fw_jars:
+            if (sys_root / "framework" / name).is_file():
+                entries.append(f"/system/framework/{name}")
+                jar_names.add(name.lower())
+    return ":".join(entries), jar_names
+
+
 def _build_dex2oat_env(
     dex2oat_bin: Path,
     sys_root: Path | None = None,
@@ -1763,9 +1785,9 @@ def _build_dex2oat_env(
     qemu_sysroot: Path | None = None,
     elf_arch: str = "arm64",
     android_data_dir: Path | None = None,
+    bootclasspath: str = "",
 ) -> dict[str, str]:
     """Construit un environnement isolé pour dex2oat (natif ou Android via qemu -L)."""
-    env = os.environ.copy()
     if qemu_sysroot is not None:
         lib_base = "lib64" if elf_arch == "arm64" else "lib"
         android_libs = [
@@ -1781,19 +1803,26 @@ def _build_dex2oat_env(
             f"/product/{lib_base}",
             f"/vendor/{lib_base}",
         ]
-        env["LD_LIBRARY_PATH"] = ":".join(android_libs)
-        env["ANDROID_ROOT"] = "/system"
-        env["ANDROID_ART_ROOT"] = "/apex/com.android.art"
-        env["ANDROID_RUNTIME_ROOT"] = "/apex/com.android.runtime"
-        env["ANDROID_I18N_ROOT"] = "/apex/com.android.i18n"
-        env["ANDROID_TZDATA_ROOT"] = "/apex/com.android.tzdata"
+        # Environnement strictement isolé (équivalent env -i) : zéro variable hôte parasite
+        env: dict[str, str] = {
+            "LD_LIBRARY_PATH": ":".join(android_libs),
+            "ANDROID_ROOT": "/system",
+            "ANDROID_ART_ROOT": "/apex/com.android.art",
+            "ANDROID_RUNTIME_ROOT": "/apex/com.android.runtime",
+            "ANDROID_I18N_ROOT": "/apex/com.android.i18n",
+            "ANDROID_TZDATA_ROOT": "/apex/com.android.tzdata",
+        }
         if android_data_dir is not None:
             (android_data_dir / "dalvik-cache" / "arm64").mkdir(parents=True, exist_ok=True)
             (android_data_dir / "dalvik-cache" / "arm").mkdir(parents=True, exist_ok=True)
             (android_data_dir / "misc" / "apexdata" / "com.android.art").mkdir(parents=True, exist_ok=True)
             env["ANDROID_DATA"] = str(android_data_dir)
-        env.pop("LD_PRELOAD", None)
+        if bootclasspath:
+            env["BOOTCLASSPATH"] = bootclasspath
+            env["DEX2OATBOOTCLASSPATH"] = bootclasspath
         return env
+
+    env = os.environ.copy()
 
     lib_dirs: list[str] = []
     candidates = [
@@ -2401,6 +2430,13 @@ def process_art_for_packages(
                 result.execution_mode = "qemu" if active_candidate.needs_qemu else "native"
 
         total = len(resigned_packages)
+        bcp_str = ""
+        bcp_jar_names: set[str] = set()
+        if active_candidate is not None and active_sysroot is not None:
+            art_apex_dir = active_candidate.path.parent.parent if active_candidate.path.parent.name == "bin" else None
+            bcp_str, bcp_jar_names = _build_android_bootclasspath(sys_root, art_apex_dir)
+            if bcp_str:
+                _log(f"[BCP] {len(bcp_jar_names)} jar(s) bootclasspath configuré(s)")
         sub_env = (
             _build_dex2oat_env(
                 active_candidate.path,
@@ -2409,6 +2445,7 @@ def process_art_for_packages(
                 qemu_sysroot=active_sysroot,
                 elf_arch=active_candidate.elf_arch,
                 android_data_dir=active_data_dir,
+                bootclasspath=bcp_str,
             )
             if active_candidate is not None
             else None
@@ -2434,6 +2471,12 @@ def process_art_for_packages(
                     _emit(idx, total, f"Ignoré ({idx}/{total}) : {pkg.name}")
                     continue
 
+                # Ne jamais recompiler un jar déjà intégré dans boot.art / BOOTCLASSPATH
+                if pkg.suffix.lower() == ".jar" and pkg.name.lower() in bcp_jar_names:
+                    _log(f"[SKIP-BCP] {rel_pkg} — inclus dans boot.art")
+                    _emit(idx, total, f"BCP ({idx}/{total}) : {pkg.name}")
+                    continue
+
                 # Ignorer proprement les APK/JAR sans bytecode (.dex), ex: overlays ressources
                 has_dex = False
                 try:
@@ -2449,12 +2492,21 @@ def process_art_for_packages(
                 oat_dir.mkdir(parents=True, exist_ok=True)
                 odex = oat_dir / f"{pkg.stem}.odex"
                 vdex = oat_dir / f"{pkg.stem}.vdex"
-                odex_tmp = oat_dir / f".{pkg.stem}.odex.tmp"
-                vdex_tmp = oat_dir / f".{pkg.stem}.vdex.tmp"
-                art_tmp = oat_dir / f".{pkg.stem}.art.tmp"
+                # Conserver les extensions .odex/.vdex/.art sur les fichiers temporaires (remplacement atomique via os.replace)
+                odex_tmp = oat_dir / f"._tmp_{pkg.stem}.odex"
+                vdex_tmp = oat_dir / f"._tmp_{pkg.stem}.vdex"
+                art_tmp = oat_dir / f"._tmp_{pkg.stem}.art"
                 art_final = oat_dir / f"{pkg.stem}.art"
                 dev_oat_loc = _compute_device_oat_location(project_root, pkg, env.instruction_set)
                 pkg_prof = pkg.with_name(f"{pkg.name}.prof")
+                has_prof = bool(opts.use_project_profiles and pkg_prof.is_file())
+                effective_filter = (
+                    opts.compiler_filter
+                    if (has_prof or opts.compiler_filter != "speed-profile")
+                    else "verify"
+                )
+                boot_img_arg = "/system/framework/boot.art" if active_sysroot is not None else str(boot_image)
+                android_root_arg = "/system" if active_sysroot is not None else str(sys_root)
 
                 cmd: list[str] = []
                 if active_candidate.needs_qemu and active_candidate.qemu_bin is not None:
@@ -2469,13 +2521,13 @@ def process_art_for_packages(
                     f"--output-vdex={vdex_tmp}",
                     f"--instruction-set={env.instruction_set}",
                     "--instruction-set-features=default",
-                    f"--compiler-filter={opts.compiler_filter}",
-                    f"--boot-image={boot_image}",
-                    f"--android-root={sys_root}",
+                    f"--compiler-filter={effective_filter}",
+                    f"--boot-image={boot_img_arg}",
+                    f"--android-root={android_root_arg}",
                     "--runtime-arg", "-Xms64m",
                     "--runtime-arg", "-Xmx512m",
                 ])
-                if opts.use_project_profiles and pkg_prof.is_file():
+                if has_prof:
                     cmd.append(f"--profile-file={pkg_prof}")
                     if opts.generate_art_image:
                         cmd.append(f"--app-image-file={art_tmp}")
@@ -5791,8 +5843,33 @@ def test_qemu_sysroot_links_android_linker64_and_apexes(tmp_path: Path) -> None:
     ok_ue, msg_ue = _probe_dex2oat_runnable(cand_ue, sys_root, qemu_sysroot=sysroot_out, android_data_dir=data_dir)
     assert ok_ue, f"Expected Android dex2oat64 rc=1 UsageError to pass probe, got: {msg_ue}"
 
-    # Vérifier _select_boot_image et _compute_device_oat_location
-    from src.core.art_cache import ArtEnvironment, _compute_device_oat_location, _select_boot_image
+    # Vérifier _select_boot_image, _compute_device_oat_location et _build_android_bootclasspath
+    from src.core.art_cache import (
+        ArtEnvironment,
+        _build_android_bootclasspath,
+        _compute_device_oat_location,
+        _select_boot_image,
+    )
+
+    (art_dir / "javalib").mkdir(parents=True, exist_ok=True)
+    (art_dir / "javalib" / "core-oj.jar").write_bytes(b"jar")
+    (sys_root / "framework").mkdir(parents=True, exist_ok=True)
+    (sys_root / "framework" / "framework.jar").write_bytes(b"jar")
+    bcp_val, bcp_names = _build_android_bootclasspath(sys_root, art_dir)
+    assert "/apex/com.android.art/javalib/core-oj.jar" in bcp_val
+    assert "/system/framework/framework.jar" in bcp_val
+    assert "framework.jar" in bcp_names
+    env_bcp = _build_dex2oat_env(
+        fake_dex,
+        sys_root,
+        qemu_sysroot=sysroot_out,
+        elf_arch="arm64",
+        android_data_dir=data_dir,
+        bootclasspath=bcp_val,
+    )
+    assert env_bcp["BOOTCLASSPATH"] == bcp_val
+    assert env_bcp["DEX2OATBOOTCLASSPATH"] == bcp_val
+    assert "PATH" not in env_bcp
 
     boot_arm = tmp_path / "system" / "system" / "framework" / "arm" / "boot.art"
     boot_arm64 = tmp_path / "system" / "system" / "framework" / "arm64" / "boot.art"

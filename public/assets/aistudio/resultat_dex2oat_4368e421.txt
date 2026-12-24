@@ -1,0 +1,52 @@
+=== MioSign dex2oat diagnostic ===
+Projet : /home/dany-norah/MIO_Projects/LUNAR_GAPPS_miosign
+QEMU   : /opt/rom-resigner/tools/qemu-aarch64-static
+[APEX] art OK (56 .so)
+[APEX] runtime OK (26 .so)
+[APEX] i18n OK (14 .so)
+[APEX] conscrypt OK (8 .so)
+[APEX] statsd OK (6 .so)
+--- framework/arm64 ---
+total 4096
+drwxrwxr-x 2 dany-norah dany-norah    4096 Dec 24 22:02 .
+drwxrwxr-x 5 dany-norah dany-norah    4096 Dec 24 21:59 ..
+-rw-rw-r-- 1 dany-norah dany-norah  955168 Dec 24 21:36 boot.art
+-rw-rw-r-- 1 dany-norah dany-norah 3224784 Dec 24 21:36 boot.oat
+lrwxrwxrwx 1 dany-norah dany-norah      12 Dec 24 21:57 boot.vdex -> ../boot.vdex
+APK testé : /home/dany-norah/MIO_Projects/LUNAR_GAPPS_miosign/system/system/app/GoogleExtShared/GoogleExtShared.apk
+
+=== TEST: verify + /system/framework/boot.art ===
+<jemalloc>: MADV_DONTNEED does not work (memset will be used instead)
+<jemalloc>: (This is the expected behaviour if you are running under QEMU)
+RC=2
+total 0
+-rw-r--r-- 1 dany-norah dany-norah 0 Dec 24 23:19 t.odex
+-rw-r--r-- 1 dany-norah dany-norah 0 Dec 24 23:19 t.vdex
+
+=== TEST: verify + /system/framework/arm64/boot.art ===
+<jemalloc>: MADV_DONTNEED does not work (memset will be used instead)
+<jemalloc>: (This is the expected behaviour if you are running under QEMU)
+RC=2
+total 0
+-rw-r--r-- 1 dany-norah dany-norah 0 Dec 24 23:19 t.odex
+-rw-r--r-- 1 dany-norah dany-norah 0 Dec 24 23:19 t.vdex
+
+=== TEST: verify + boot.art + BOOTCLASSPATH ===
+<jemalloc>: MADV_DONTNEED does not work (memset will be used instead)
+<jemalloc>: (This is the expected behaviour if you are running under QEMU)
+RC=0
+total 16K
+-rw-r--r-- 1 dany-norah dany-norah 17K Dec 24 23:19 t.odex
+-rw-r--r-- 1 dany-norah dany-norah 124 Dec 24 23:19 t.vdex
+ODEX header:  7f 45 4c 46
+VDEX header: vdex
+
+=== TEST: extract (sans boot-image) ===
+<jemalloc>: MADV_DONTNEED does not work (memset will be used instead)
+<jemalloc>: (This is the expected behaviour if you are running under QEMU)
+libc: Fatal signal 6 (SIGABRT), code -1 (SI_QUEUE) in tid 30351 (qemu-aarch64-st), pid 30351 (qemu-aarch64-st)
+libc: failed to spawn debuggerd dispatch thread: Invalid argument
+RC=1
+total 0
+
+=== FIN (copiez toute cette sortie) ===
