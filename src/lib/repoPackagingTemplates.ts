@@ -163,6 +163,7 @@ recommends:
   - libgl1
   - libdbus-1-3
   - libfontconfig1
+  - qemu-user-static
 contents:
   - src: ./dist_stage
     dst: /opt/rom-resigner

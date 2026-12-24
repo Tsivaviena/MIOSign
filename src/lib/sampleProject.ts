@@ -379,9 +379,9 @@ export const DEFAULT_WORKSPACE: WorkspaceState = {
       {
         id: 'disc-dex2oat',
         kind: 'host_binary',
-        path: '/opt/rom-resigner/art/api36-arm64/bin/dex2oat64',
+        path: '/opt/rom-resigner/art/api36-arm64/bin/dex2oat64 (+ auto-scan)',
         status: 'missing',
-        detail: 'Pack hôte dex2oat API 36 (arm64) non fourni localement : repli sûr automatique en purge_safe.',
+        detail: 'Détection rapide multi-sources active (dossier perso, MIOSIGN_DEX2OAT, PATH, /opt, projet et com.android.art.capex). Repli sûr automatique en purge_safe.',
       },
     ],
   },

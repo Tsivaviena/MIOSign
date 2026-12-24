@@ -79,9 +79,16 @@ export function scanProjectArtElements(
     {
       id: 'disc-dex2oat',
       kind: 'host_binary',
-      path: `${hostArtDir}/bin/${dex2oatBin}`,
+      path: `${hostArtDir}/bin/${dex2oatBin} (+ auto-scan)`,
       status: 'missing',
-      detail: `Pack hôte dex2oat API ${apiLevel} (${instructionSet}) non fourni localement : repli sûr automatique en purge_safe.`,
+      detail: `Détection rapide multi-sources active (dossier perso, MIOSIGN_DEX2OAT, PATH, /opt, projet et com.android.art.capex). Si absent sur Ubuntu, repli sûr en purge_safe.`,
+    },
+    {
+      id: 'disc-verify-art',
+      kind: 'oat',
+      path: 'Validation atomique ELF (.odex) / vdex',
+      status: 'optional',
+      detail: 'Compilation vers fichiers temporaires puis contrôle magique ELF/vdex avant remplacement (repli auto sans fichier corrompu).',
     },
   ];
 

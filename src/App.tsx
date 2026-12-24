@@ -291,6 +291,7 @@ export default function App() {
     }));
     setLastArtLog([
       `[SCAN] Projet cible : ${artProjectPath || workspace.mioProjectPath}`,
+      `[DETECT] Sources vérifiées : dossier perso (${workspace.art.hostArtDir}), MIOSIGN_DEX2OAT, PATH, /opt, projet et com.android.art.capex`,
       `[SCAN] API ${workspace.art.apiLevel} · ${workspace.art.instructionSet} · ${oatFilesCount} artefact(s) oat/ détecté(s).`,
     ]);
     showNotice('Scan ART terminé.', 'success');
@@ -298,13 +299,16 @@ export default function App() {
 
   const handleRunArtMaintenance = (action: 'purge' | 'rebuild', includeBootImages: boolean) => {
     const target = artProjectPath.trim() || workspace.mioProjectPath;
-    let affected = 0;
+    const affected = workspace.packages.reduce((sum, p) => {
+      if (p.kind === 'apex' || p.kind === 'capex') return sum;
+      if (action === 'purge') return sum + p.oatFiles.length;
+      return sum + (workspace.art.generateArtProfile ? 3 : 2);
+    }, 0);
 
     setWorkspace((prev) => {
       const nextPackages = prev.packages.map((p) => {
         if (p.kind === 'apex' || p.kind === 'capex') return p;
         if (action === 'purge') {
-          affected += p.oatFiles.length;
           return { ...p, oatFiles: [] };
         }
         const dir = p.relativePath.substring(0, p.relativePath.lastIndexOf('/'));
@@ -312,7 +316,6 @@ export default function App() {
         const oatBase = `${dir}/oat/${prev.art.instructionSet}/${stem}`;
         const files = [`${oatBase}.odex`, `${oatBase}.vdex`];
         if (prev.art.generateArtProfile) files.push(`${oatBase}.art`);
-        affected += files.length;
         return { ...p, oatFiles: files };
       });
 
@@ -360,8 +363,10 @@ export default function App() {
     } else {
       setLastArtLog([
         `[REBUILD] Cible (sur place) : ${target}`,
-        `[REBUILD] ${affected} artefact(s) oat/ planifié(s) via dex2oat (${workspace.art.compilerFilter}).`,
-        '[NOTE] Sur Ubuntu, si le binaire hôte dex2oat est absent, MioSign bascule automatiquement en purge_safe.',
+        `[DETECT] Recherche multi-sources rapide : ${workspace.art.hostArtDir}, MIOSIGN_DEX2OAT, PATH, /opt, projet et com.android.art.capex`,
+        `[PROBE] Pré-test exécutable + extraction APEX lecture seule (si qemu-aarch64 présent) avant compilation`,
+        `[REBUILD] ${affected} artefact(s) oat/ planifié(s) via dex2oat (${workspace.art.compilerFilter}) avec validation ELF/vdex atomique.`,
+        '[NOTE] Si aucun dex2oat exécutable ne passe le pré-test, MioSign bascule automatiquement en purge_safe (zéro bootloop).',
       ]);
       showNotice('Régénération ART planifiée et ré-indexée dans Mio-Kitchen.', 'success');
     }
@@ -573,6 +578,12 @@ export default function App() {
               oatFilesCount={oatFilesCount}
               lastArtLog={lastArtLog}
               onChangeArtProjectPath={setArtProjectPath}
+              onChangeHostArtDir={(hostArtDir) =>
+                setWorkspace((prev) => ({
+                  ...prev,
+                  art: { ...prev.art, hostArtDir },
+                }))
+              }
               onScanArt={handleScanArt}
               onRunMaintenance={handleRunArtMaintenance}
             />

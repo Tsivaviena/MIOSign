@@ -991,16 +991,65 @@ def inspect_apk_manifest(apk_path: Path) -> ManifestInfo:
 }
 
 export function buildArtCachePy(state: WorkspaceState): string {
-  return `"""Gestion sûre du cache ART (.odex/.vdex/.art) et régénération hors ligne dex2oat (SAR compatible)."""
+  return `"""Gestion sûre du cache ART (.odex/.vdex/.art), détection rapide multi-sources de dex2oat et régénération atomique (SAR compatible)."""
 
 from __future__ import annotations
 
+import os
+import platform
 import shutil
+import struct
 import subprocess
+import tempfile
+import time
+import zipfile
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from src.core.mio_sync import resolve_partition_root
+
+ProgressFn = Callable[[int, int, str], None]
+
+_DEX2OAT_NAMES = ("dex2oat64", "dex2oat32", "dex2oat", "dex2oat64d", "dex2oat32d")
+_SKIP_SCAN_DIRS = frozenset({
+    ".git",
+    ".hg",
+    ".svn",
+    "__pycache__",
+    "node_modules",
+    ".cache",
+    "media",
+    "fonts",
+    "overlay",
+    "priv-app",
+    "app",
+    "product_services",
+    "preload",
+    "lost+found",
+    "proc",
+    "sys",
+    "dev",
+    "run",
+    "snap",
+    "tmp",
+})
+_ELF_MACHINE_MAP = {
+    0x03: "x86",
+    0x28: "arm",
+    0x3E: "x86_64",
+    0xB7: "arm64",
+}
+_HOST_ARCH_MAP = {
+    "x86_64": "x86_64",
+    "amd64": "x86_64",
+    "i386": "x86",
+    "i686": "x86",
+    "aarch64": "arm64",
+    "arm64": "arm64",
+    "armv7l": "arm",
+    "armv8l": "arm",
+}
 
 
 @dataclass
@@ -1017,6 +1066,19 @@ class ArtOptions:
 
 
 @dataclass
+class Dex2OatCandidate:
+    path: Path
+    source: str  # custom | env | path | system | project | apex_dir | apex_archive
+    elf_arch: str  # x86_64 | arm64 | arm | x86 | unknown | invalid
+    executable: bool
+    needs_qemu: bool
+    qemu_bin: Path | None = None
+    priority: int = 100
+    status: str = "unknown"  # ready_native | ready_qemu | needs_qemu | apex_archive | not_executable | invalid
+    detail: str = ""
+
+
+@dataclass
 class ArtEnvironment:
     api_level: int | None
     instruction_set: str
@@ -1024,9 +1086,15 @@ class ArtEnvironment:
     boot_images: list[str] = field(default_factory=list)
     classpath_files: list[str] = field(default_factory=list)
     art_apex_files: list[str] = field(default_factory=list)
+    runtime_apex_files: list[str] = field(default_factory=list)
+    i18n_apex_files: list[str] = field(default_factory=list)
     profile_files: list[str] = field(default_factory=list)
     oat_files_count: int = 0
     host_dex2oat: str | None = None
+    dex2oat_source: str = ""
+    dex2oat_arch: str = ""
+    qemu_bin: str | None = None
+    candidates: list[Dex2OatCandidate] = field(default_factory=list)
 
 
 @dataclass
@@ -1034,12 +1102,517 @@ class ArtResult:
     mode_used: str
     purged_files: list[str] = field(default_factory=list)
     rebuilt_files: list[str] = field(default_factory=list)
+    failed_packages: list[str] = field(default_factory=list)
+    validated_files: int = 0
+    elapsed_sec: float = 0.0
+    dex2oat_used: str | None = None
+    execution_mode: str = "none"  # native | qemu | purge_safe
     warnings: list[str] = field(default_factory=list)
+    logs: list[str] = field(default_factory=list)
+
+
+def _host_arch() -> str:
+    return _HOST_ARCH_MAP.get(platform.machine().lower(), platform.machine().lower())
+
+
+def inspect_elf_arch(binary: Path) -> str:
+    """Lit les 20 premiers octets ELF de manière sûre et retourne l'architecture (x86_64/arm64/arm/x86/invalid)."""
+    try:
+        with binary.open("rb") as fh:
+            header = fh.read(20)
+    except OSError:
+        return "invalid"
+    if len(header) < 20 or header[:4] != b"\\x7fELF":
+        return "invalid"
+    ei_data = header[5]
+    endian = "<" if ei_data == 1 else ">"
+    e_machine = struct.unpack(f"{endian}H", header[18:20])[0]
+    return _ELF_MACHINE_MAP.get(e_machine, "unknown")
+
+
+def find_qemu_for_arch(elf_arch: str, search_dirs: list[Path] | None = None) -> Path | None:
+    """Localise rapidement qemu-user compatible avec l'architecture ELF cible."""
+    if elf_arch == "arm64":
+        names = ("qemu-aarch64-static", "qemu-aarch64")
+    elif elf_arch == "arm":
+        names = ("qemu-arm-static", "qemu-arm")
+    elif elf_arch == "x86":
+        names = ("qemu-i386-static", "qemu-i386")
+    else:
+        return None
+    for name in names:
+        hit = shutil.which(name)
+        if hit:
+            return Path(hit)
+    extras = [Path("/usr/bin"), Path("/usr/local/bin"), Path("/opt/rom-resigner/tools")]
+    if search_dirs:
+        extras.extend(search_dirs)
+    for d in extras:
+        if not d.is_dir():
+            continue
+        for name in names:
+            cand = d / name
+            if cand.is_file() and os.access(cand, os.X_OK):
+                return cand
+    return None
+
+
+def _fast_walk_for_dex2oat(
+    root: Path,
+    *,
+    source: str,
+    max_depth: int,
+    max_entries: int,
+    visited: set[tuple[int, int]],
+    found: dict[Path, Dex2OatCandidate],
+    host_arch: str,
+    extra_qemu_dirs: list[Path],
+) -> None:
+    """Parcours borné, rapide et anti-boucle (st_dev, st_ino) à la recherche de binaires dex2oat ELF valides."""
+    if not root.exists():
+        return
+    if root.is_file():
+        _register_candidate(root, source, found, host_arch, extra_qemu_dirs)
+        return
+    if not root.is_dir():
+        return
+
+    stack: list[tuple[Path, int]] = [(root, 0)]
+    seen_entries = 0
+    while stack and seen_entries < max_entries:
+        cur, depth = stack.pop()
+        try:
+            st = cur.stat()
+        except OSError:
+            continue
+        inode_key = (st.st_dev, st.st_ino)
+        if inode_key in visited:
+            continue
+        visited.add(inode_key)
+        try:
+            entries = list(os.scandir(cur))
+        except OSError:
+            continue
+        for entry in entries:
+            seen_entries += 1
+            if seen_entries > max_entries:
+                break
+            name = entry.name
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    if depth < max_depth and name not in _SKIP_SCAN_DIRS:
+                        stack.append((Path(entry.path), depth + 1))
+                    continue
+                if name.lower().startswith("dex2oat") and (entry.is_file(follow_symlinks=True)):
+                    _register_candidate(Path(entry.path), source, found, host_arch, extra_qemu_dirs)
+            except OSError:
+                continue
+
+
+def _register_candidate(
+    path: Path,
+    source: str,
+    found: dict[Path, Dex2OatCandidate],
+    host_arch: str,
+    extra_qemu_dirs: list[Path],
+) -> None:
+    try:
+        resolved = path.resolve()
+    except OSError:
+        return
+    if resolved in found or not resolved.is_file():
+        return
+    # Ignore les .so / .txt / .jar / fichiers nommés dex2oat*.debug
+    lower = resolved.name.lower()
+    if any(lower.endswith(ext) for ext in (".so", ".jar", ".apk", ".txt", ".md", ".py", ".sh", ".json", ".log", ".rc", ".pb")):
+        return
+    if lower not in _DEX2OAT_NAMES and not lower.startswith("dex2oat"):
+        return
+
+    elf_arch = inspect_elf_arch(resolved)
+    if elf_arch == "invalid":
+        return
+
+    is_exec = os.access(resolved, os.X_OK)
+    needs_qemu = elf_arch not in (host_arch, "unknown")
+    qemu_bin = find_qemu_for_arch(elf_arch, extra_qemu_dirs) if needs_qemu else None
+
+    src_rank = {
+        "custom": 10,
+        "env": 12,
+        "path": 18,
+        "system": 24,
+        "project": 28,
+        "apex_dir": 36,
+    }.get(source, 50)
+    arch_bonus = 0 if not needs_qemu else (15 if qemu_bin else 45)
+    exec_bonus = 0 if is_exec else 30
+    name_bonus = 0 if lower == "dex2oat64" else (2 if lower == "dex2oat" else 5)
+    priority = src_rank + arch_bonus + exec_bonus + name_bonus
+
+    if not needs_qemu and is_exec:
+        status = "ready_native"
+        detail = f"ELF {elf_arch} natif prêt ({source})"
+    elif needs_qemu and qemu_bin is not None:
+        status = "ready_qemu"
+        detail = f"ELF {elf_arch} via {qemu_bin.name} ({source})"
+    elif needs_qemu:
+        status = "needs_qemu"
+        detail = f"ELF {elf_arch} détecté ({source}) — qemu-{elf_arch} requis sur {host_arch}"
+    else:
+        status = "not_executable"
+        detail = f"ELF {elf_arch} détecté mais non exécutable (chmod +x requis)"
+
+    found[resolved] = Dex2OatCandidate(
+        path=resolved,
+        source=source,
+        elf_arch=elf_arch,
+        executable=is_exec,
+        needs_qemu=needs_qemu,
+        qemu_bin=qemu_bin,
+        priority=priority,
+        status=status,
+        detail=detail,
+    )
+
+
+def _discover_apex_containers(project_root: Path) -> tuple[list[str], list[str], list[str]]:
+    """Localise rapidement com.android.art, com.android.runtime et com.android.i18n dans le projet."""
+    art_list: list[str] = []
+    rt_list: list[str] = []
+    i18n_list: list[str] = []
+    candidate_dirs = (
+        project_root / "system" / "system" / "apex",
+        project_root / "system" / "apex",
+        project_root / "system_ext" / "apex",
+        project_root / "vendor" / "apex",
+        project_root / "apex",
+    )
+    for d in candidate_dirs:
+        if not d.is_dir():
+            continue
+        try:
+            entries = sorted(d.iterdir())
+        except OSError:
+            continue
+        for item in entries:
+            name = item.name.lower()
+            try:
+                rel = item.relative_to(project_root).as_posix()
+            except ValueError:
+                continue
+            if name.startswith("com.android.art") and rel not in art_list:
+                art_list.append(rel)
+            elif name.startswith("com.android.runtime") and rel not in rt_list:
+                rt_list.append(rel)
+            elif name.startswith("com.android.i18n") and rel not in i18n_list:
+                i18n_list.append(rel)
+    return art_list, rt_list, i18n_list
+
+
+def discover_dex2oat_candidates(
+    project_root: Path | None = None,
+    opts: ArtOptions | None = None,
+) -> list[Dex2OatCandidate]:
+    """Détection rapide, multi-sources et sans chemin figé de tous les dex2oat exploitables."""
+    host_arch = _host_arch()
+    found: dict[Path, Dex2OatCandidate] = {}
+    visited: set[tuple[int, int]] = set()
+    extra_qemu_dirs: list[Path] = []
+    if opts and opts.host_art_dir:
+        extra_qemu_dirs.append(opts.host_art_dir)
+        extra_qemu_dirs.append(opts.host_art_dir / "bin")
+
+    # 1. Variable d'environnement explicite
+    env_val = os.environ.get("MIOSIGN_DEX2OAT", "").strip()
+    if env_val:
+        _fast_walk_for_dex2oat(
+            Path(env_val),
+            source="env",
+            max_depth=3,
+            max_entries=250,
+            visited=visited,
+            found=found,
+            host_arch=host_arch,
+            extra_qemu_dirs=extra_qemu_dirs,
+        )
+
+    # 2. Dossier ou fichier personnalisé indiqué par l'utilisateur
+    if opts and opts.host_art_dir and str(opts.host_art_dir).strip() not in ("", "."):
+        _fast_walk_for_dex2oat(
+            opts.host_art_dir,
+            source="custom",
+            max_depth=4,
+            max_entries=500,
+            visited=visited,
+            found=found,
+            host_arch=host_arch,
+            extra_qemu_dirs=extra_qemu_dirs,
+        )
+
+    # 3. PATH système
+    for name in _DEX2OAT_NAMES:
+        hit = shutil.which(name)
+        if hit:
+            _register_candidate(Path(hit), "path", found, host_arch, extra_qemu_dirs)
+
+    # 4. Emplacements outils Linux / Android courants (bornés et très rapides)
+    home = Path.home()
+    sys_roots = [
+        Path("/opt/rom-resigner/art"),
+        Path("/opt/rom-resigner/tools"),
+        Path("/opt/miosign/art"),
+        Path("/opt/android"),
+        Path("/usr/lib/android-sdk"),
+        Path("/usr/local/lib/android"),
+        home / ".local" / "share" / "miosign" / "art",
+        home / "Android" / "art",
+    ]
+    for sr in sys_roots:
+        if sr.exists():
+            _fast_walk_for_dex2oat(
+                sr,
+                source="system",
+                max_depth=4,
+                max_entries=400,
+                visited=visited,
+                found=found,
+                host_arch=host_arch,
+                extra_qemu_dirs=extra_qemu_dirs,
+            )
+
+    # 5. Projet Mio-Kitchen (ex: tools/, bin/, apex/ déjà décompressé, sous-dossiers shallow)
+    if project_root is not None and project_root.is_dir():
+        for rel in (
+            "tools",
+            "art",
+            "system/system/apex",
+            "system/apex",
+            "apex",
+            "system/system/bin",
+            "system/bin",
+        ):
+            sub = project_root / rel
+            if sub.is_dir():
+                _fast_walk_for_dex2oat(
+                    sub,
+                    source="apex_dir" if "apex" in rel else "project",
+                    max_depth=4,
+                    max_entries=500,
+                    visited=visited,
+                    found=found,
+                    host_arch=host_arch,
+                    extra_qemu_dirs=extra_qemu_dirs,
+                )
+        # Fouille shallow supplémentaire du dossier parent du projet (ex: ~/MIO_Projects/tools/)
+        parent_tools = project_root.parent
+        if parent_tools.is_dir() and parent_tools != project_root:
+            for sib_name in ("art", "tools", "dex2oat", "miosign_art"):
+                sib = parent_tools / sib_name
+                if sib.is_dir():
+                    _fast_walk_for_dex2oat(
+                        sib,
+                        source="project",
+                        max_depth=3,
+                        max_entries=300,
+                        visited=visited,
+                        found=found,
+                        host_arch=host_arch,
+                        extra_qemu_dirs=extra_qemu_dirs,
+                    )
+
+        # 6. Conteneurs APEX / CAPEX non décompressés (référencés sans les modifier)
+        art_apex, _, _ = _discover_apex_containers(project_root)
+        qemu_arm64 = find_qemu_for_arch("arm64", extra_qemu_dirs)
+        for rel in art_apex:
+            ap = project_root / rel
+            if ap.is_file() and ap.suffix.lower() in (".capex", ".apex"):
+                found[ap.resolve()] = Dex2OatCandidate(
+                    path=ap.resolve(),
+                    source="apex_archive",
+                    elf_arch="arm64",
+                    executable=False,
+                    needs_qemu=(host_arch != "arm64"),
+                    qemu_bin=qemu_arm64 if host_arch != "arm64" else None,
+                    priority=32 if (host_arch == "arm64" or qemu_arm64) else 72,
+                    status="ready_qemu" if qemu_arm64 else "apex_archive",
+                    detail=(
+                        f"Conteneur ART détecté ({ap.name}) — extraction lecture seule + {qemu_arm64.name}"
+                        if qemu_arm64
+                        else f"Conteneur ART détecté ({ap.name}) — dex2oat64 arm64 interne (qemu-aarch64 requis)"
+                    ),
+                )
+
+    return sorted(found.values(), key=lambda c: (c.priority, str(c.path)))
+
+
+def find_dex2oat_binary(opts: ArtOptions, project_root: Path | None = None) -> Path | None:
+    """Retourne le meilleur binaire dex2oat directement exécutable (natif ou via QEMU)."""
+    for cand in discover_dex2oat_candidates(project_root, opts):
+        if cand.source == "apex_archive":
+            continue
+        if cand.status in ("ready_native", "ready_qemu"):
+            return cand.path
+    return None
+
+
+def _build_dex2oat_env(dex2oat_bin: Path, sys_root: Path | None = None, extra_lib_dirs: list[Path] | None = None) -> dict[str, str]:
+    """Construit un LD_LIBRARY_PATH isolé uniquement pour le sous-processus dex2oat."""
+    env = os.environ.copy()
+    lib_dirs: list[str] = []
+    candidates = [
+        dex2oat_bin.parent.parent / "lib64",
+        dex2oat_bin.parent.parent / "lib",
+        dex2oat_bin.parent,
+    ]
+    if extra_lib_dirs:
+        candidates.extend(extra_lib_dirs)
+    if sys_root is not None:
+        candidates.extend([sys_root / "lib64", sys_root / "lib"])
+    for d in candidates:
+        if d.is_dir():
+            s = str(d)
+            if s not in lib_dirs:
+                lib_dirs.append(s)
+    existing = env.get("LD_LIBRARY_PATH", "")
+    if existing:
+        lib_dirs.append(existing)
+    if lib_dirs:
+        env["LD_LIBRARY_PATH"] = ":".join(lib_dirs)
+    return env
+
+
+def _probe_dex2oat_runnable(
+    candidate: Dex2OatCandidate,
+    sys_root: Path | None = None,
+    extra_lib_dirs: list[Path] | None = None,
+) -> tuple[bool, str]:
+    """Pré-test rapide (--help / --version, timeout 10s) avant toute compilation réelle."""
+    if not candidate.path.is_file():
+        return False, "fichier introuvable"
+    cmd: list[str] = []
+    if candidate.needs_qemu:
+        if candidate.qemu_bin is None:
+            return False, f"binaire {candidate.elf_arch} mais émulateur qemu-{candidate.elf_arch} absent"
+        cmd.append(str(candidate.qemu_bin))
+    cmd.extend([str(candidate.path), "--help"])
+    env = _build_dex2oat_env(candidate.path, sys_root, extra_lib_dirs)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=10, env=env, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return False, str(exc)
+    combined = (proc.stdout or "") + "\\n" + (proc.stderr or "")
+    if "error while loading shared libraries" in combined or "cannot open shared object file" in combined:
+        return False, combined.strip().splitlines()[0]
+    if "cannot locate symbol" in combined or "CANNOT LINK EXECUTABLE" in combined:
+        return False, combined.strip().splitlines()[0]
+    if proc.returncode in (0, 1) and ("dex2oat" in combined.lower() or "usage:" in combined.lower() or "--dex-file" in combined.lower()):
+        return True, "OK"
+    if proc.returncode == 0:
+        return True, "OK"
+    snippet = combined.strip().splitlines()[:2]
+    return False, " / ".join(snippet) if snippet else f"code {proc.returncode}"
+
+
+def _extract_payload_img_readonly(payload_img: Path, out_dir: Path) -> bool:
+    """Extrait un apex_payload.img (ext4 ou erofs) en lecture seule via debugfs, dump.erofs ou 7z."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    # 1. 7z (gère souvent ext4 directement sans root)
+    seven_z = shutil.which("7z") or shutil.which("7zz")
+    if seven_z:
+        try:
+            proc = subprocess.run(
+                [seven_z, "x", "-y", f"-o{out_dir}", str(payload_img), "bin/dex2oat*", "lib64/*", "lib/*", "etc/*", "javalib/*"],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+            if proc.returncode == 0 and any((out_dir / "bin").glob("dex2oat*")):
+                return True
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    # 2. debugfs (ext4 sans montage root)
+    debugfs = shutil.which("debugfs")
+    if debugfs:
+        try:
+            proc = subprocess.run(
+                [debugfs, "-R", f"rdump / {out_dir}", str(payload_img)],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+            if proc.returncode == 0 and (out_dir / "bin").is_dir() and any((out_dir / "bin").glob("dex2oat*")):
+                return True
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return False
+
+
+def _extract_apex_readonly(apex_path: Path, out_dir: Path) -> Path | None:
+    """Extrait com.android.art.capex / .apex vers out_dir en lecture seule sans modifier l'original."""
+    if not apex_path.is_file():
+        return None
+    try:
+        with tempfile.TemporaryDirectory(prefix="miosign_apex_zip_") as ztmp:
+            ztmp_path = Path(ztmp)
+            outer_apex: Path | None = None
+            payload_img: Path | None = None
+            with zipfile.ZipFile(apex_path, "r") as zf:
+                names = set(zf.namelist())
+                if "apex_payload.img" in names:
+                    zf.extract("apex_payload.img", ztmp_path)
+                    payload_img = ztmp_path / "apex_payload.img"
+                elif "original_apex" in names:
+                    zf.extract("original_apex", ztmp_path)
+                    outer_apex = ztmp_path / "original_apex"
+            if payload_img is None and outer_apex is not None:
+                with zipfile.ZipFile(outer_apex, "r") as zf2:
+                    if "apex_payload.img" in zf2.namelist():
+                        zf2.extract("apex_payload.img", ztmp_path)
+                        payload_img = ztmp_path / "apex_payload.img"
+            if payload_img is None or not payload_img.is_file():
+                return None
+            if _extract_payload_img_readonly(payload_img, out_dir):
+                for name in ("dex2oat64", "dex2oat", "dex2oat32"):
+                    cand = out_dir / "bin" / name
+                    if cand.is_file():
+                        try:
+                            cand.chmod(cand.stat().st_mode | 0o111)
+                        except OSError:
+                            pass
+                        return cand
+    except (zipfile.BadZipFile, OSError):
+        return None
+    return None
+
+
+def _verify_art_outputs(odex: Path, vdex: Path) -> tuple[bool, str]:
+    """Vérifie strictement que les fichiers générés sont des binaires OAT/ELF et VDEX intègres."""
+    try:
+        if not odex.is_file() or odex.stat().st_size < 16:
+            return False, "fichier .odex vide ou manquant"
+        with odex.open("rb") as fh:
+            odex_magic = fh.read(4)
+        if odex_magic != b"\\x7fELF":
+            return False, "en-tête .odex invalide (non-ELF)"
+
+        if not vdex.is_file() or vdex.stat().st_size < 8:
+            return False, "fichier .vdex vide ou manquant"
+        with vdex.open("rb") as fh:
+            vdex_magic = fh.read(4)
+        if vdex_magic != b"vdex":
+            return False, "en-tête .vdex invalide"
+    except OSError as exc:
+        return False, str(exc)
+    return True, "OK"
 
 
 def discover_art_environment(project_root: Path, opts: ArtOptions | None = None) -> ArtEnvironment:
-    """Fouille le projet Mio-Kitchen (SAR ou classique) pour localiser tout ce qui est nécessaire à ART (Android 12–17)."""
-    arch = opts.instruction_set if opts else "arm64"
+    """Fouille le projet Mio-Kitchen (SAR ou classique) et détecte dex2oat sur toutes les sources."""
+    effective_opts = opts or ArtOptions()
+    arch = effective_opts.instruction_set
     sys_root = resolve_partition_root(project_root, "system")
     env = ArtEnvironment(
         api_level=None,
@@ -1079,10 +1652,10 @@ def discover_art_environment(project_root: Path, opts: ArtOptions | None = None)
         if cp_file.is_file():
             env.classpath_files.append(cp_file.relative_to(project_root).as_posix())
 
-    apex_dir = sys_root / "apex"
-    if apex_dir.is_dir():
-        for ap in sorted(apex_dir.glob("com.android.art*")):
-            env.art_apex_files.append(ap.relative_to(project_root).as_posix())
+    art_apex, rt_apex, i18n_apex = _discover_apex_containers(project_root)
+    env.art_apex_files = art_apex
+    env.runtime_apex_files = rt_apex
+    env.i18n_apex_files = i18n_apex
 
     for prof_root in (sys_root, project_root / "system_ext", project_root / "product"):
         if not prof_root.is_dir():
@@ -1092,9 +1665,15 @@ def discover_art_environment(project_root: Path, opts: ArtOptions | None = None)
         for ext in ("*.odex", "*.vdex", "*.art"):
             env.oat_files_count += sum(1 for p in prof_root.rglob(ext) if "oat" in p.parts)
 
-    if opts is not None:
-        d2o = find_dex2oat_binary(opts)
-        env.host_dex2oat = str(d2o) if d2o else None
+    candidates = discover_dex2oat_candidates(project_root, effective_opts)
+    env.candidates = candidates
+    qemu_hit = find_qemu_for_arch(env.instruction_set, [effective_opts.host_art_dir])
+    env.qemu_bin = str(qemu_hit) if qemu_hit else None
+    if candidates:
+        best = candidates[0]
+        env.host_dex2oat = str(best.path)
+        env.dex2oat_source = best.source
+        env.dex2oat_arch = best.elf_arch
     return env
 
 
@@ -1108,18 +1687,6 @@ def find_oat_artifacts_for_package(pkg_path: Path) -> list[Path]:
     for ext in (".odex", ".vdex", ".art"):
         found.extend(oat_root.rglob(f"{stem}{ext}"))
     return found
-
-
-def find_dex2oat_binary(opts: ArtOptions) -> Path | None:
-    bin_name = "dex2oat64" if opts.instruction_set == "arm64" else "dex2oat32"
-    for candidate in (
-        opts.host_art_dir / "bin" / bin_name,
-        opts.host_art_dir / "bin" / "dex2oat",
-    ):
-        if candidate.is_file():
-            return candidate
-    found = shutil.which(bin_name)
-    return Path(found) if found else None
 
 
 def _cleanup_empty_dirs(root: Path) -> None:
@@ -1143,26 +1710,28 @@ def process_art_for_packages(
     project_root: Path,
     resigned_packages: list[Path],
     opts: ArtOptions,
+    *,
+    progress: ProgressFn | None = None,
 ) -> ArtResult:
-    """Purge ou régénère le cache ART des paquets re-signés (SAR compatible)."""
+    """Purge ou régénère le cache ART de façon atomique et sûre (repli garanti en purge_safe)."""
+    t0 = time.monotonic()
     result = ArtResult(mode_used=opts.mode)
 
+    def _log(msg: str) -> None:
+        result.logs.append(msg)
+
+    def _emit(done: int, total: int, msg: str) -> None:
+        if progress is not None:
+            progress(done, max(total, 1), msg)
+
     if opts.mode == "keep_unchanged":
-        result.warnings.append(
-            "Mode keep_unchanged actif : les anciens .odex/.vdex/.art peuvent provoquer un bootloop."
-        )
+        msg = "Mode keep_unchanged actif : les anciens .odex/.vdex/.art peuvent provoquer un bootloop."
+        result.warnings.append(msg)
+        _log(f"[WARN] {msg}")
         return result
 
     env = discover_art_environment(project_root, opts)
     sys_root = project_root / env.android_root
-    dex2oat_bin = find_dex2oat_binary(opts) if opts.mode == "rebuild_dex2oat" else None
-    if opts.mode == "rebuild_dex2oat" and dex2oat_bin is None:
-        result.warnings.append(
-            f"dex2oat introuvable dans {opts.host_art_dir} : bascule automatique en mode purge_safe "
-            "afin de garantir un boot propre (ART régénérera au premier démarrage)."
-        )
-        result.mode_used = "purge_safe"
-
     target_api = env.api_level or opts.api_level
     boot_image = (
         project_root / env.boot_images[0]
@@ -1173,7 +1742,7 @@ def process_art_for_packages(
     boot_prof = sys_root / "etc" / "boot-image.prof"
     oat_roots_touched: set[Path] = set()
 
-    # Si un .jar de framework/ a été re-signé, invalider les boot-*.{art,oat,vdex} associés
+    # Invalidation des boot-*.{art,oat,vdex} si un .jar de framework/ a été re-signé
     touched_framework_jar = any(
         p.suffix.lower() == ".jar" and "framework" in p.parts for p in resigned_packages
     )
@@ -1187,59 +1756,187 @@ def process_art_for_packages(
                     stale.unlink(missing_ok=True)
                     result.purged_files.append(stale.relative_to(project_root).as_posix())
 
-    for pkg in resigned_packages:
-        old_files = find_oat_artifacts_for_package(pkg)
-        if old_files:
-            oat_roots_touched.add(pkg.parent / "oat")
-        for old_f in old_files:
-            old_f.unlink(missing_ok=True)
-            result.purged_files.append(str(old_f.relative_to(project_root)))
+    active_candidate: Dex2OatCandidate | None = None
+    extra_lib_dirs: list[Path] = []
+    temp_apex_ctx: tempfile.TemporaryDirectory[str] | None = None
 
-        if result.mode_used == "rebuild_dex2oat" and dex2oat_bin is not None:
-            if not boot_image.is_file():
-                result.warnings.append(
-                    f"boot-image absent ({boot_image}) : {pkg.name} laissé sans oat/ pour régénération au boot."
-                )
-                continue
-            oat_dir = pkg.parent / "oat" / opts.instruction_set
-            oat_dir.mkdir(parents=True, exist_ok=True)
-            odex = oat_dir / f"{pkg.stem}.odex"
-            vdex = oat_dir / f"{pkg.stem}.vdex"
-            cmd = [
-                str(dex2oat_bin),
-                f"--dex-file={pkg}",
-                f"--oat-file={odex}",
-                f"--output-vdex={vdex}",
-                f"--instruction-set={opts.instruction_set}",
-                f"--compiler-filter={opts.compiler_filter}",
-                f"--boot-image={boot_image}",
-                f"--android-root={sys_root}",
-                "--runtime-arg", "-Xms64m",
-                "--runtime-arg", "-Xmx512m",
-            ]
-            if target_api >= 36 and bcp_pb.is_file():
-                cmd.append(f"--updatable-bcp-packages-file={bcp_pb}")
-            if opts.use_project_profiles and boot_prof.is_file():
-                cmd.append(f"--profile-file={boot_prof}")
-            if opts.generate_art_image:
-                cmd.append(f"--app-image-file={oat_dir / (pkg.stem + '.art')}")
-            if opts.avoid_storing_invocation:
-                cmd.append("--avoid-storing-invocation")
+    try:
+        if opts.mode == "rebuild_dex2oat":
+            _log(f"[DETECT] {len(env.candidates)} source(s) dex2oat analysée(s) (hôte={_host_arch()}, cible=SDK {target_api} {env.instruction_set})")
+            for cand in env.candidates[:8]:
+                _log(f"[CANDIDAT] [{cand.status}] {cand.path} — {cand.detail}")
 
-            proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
-            if proc.returncode != 0:
-                odex.unlink(missing_ok=True)
-                vdex.unlink(missing_ok=True)
-                result.warnings.append(
-                    f"dex2oat a échoué pour {pkg.name} (code {proc.returncode}) : laissé en purge sûre."
-                )
+            for cand in env.candidates:
+                if cand.source == "apex_archive":
+                    if cand.needs_qemu and cand.qemu_bin is None:
+                        continue
+                    if temp_apex_ctx is None:
+                        temp_apex_ctx = tempfile.TemporaryDirectory(prefix="miosign_art_apex_")
+                    base_tmp = Path(temp_apex_ctx.name)
+                    _log(f"[APEX] Extraction lecture seule de {cand.path.name}…")
+                    extracted_bin = _extract_apex_readonly(cand.path, base_tmp / "art")
+                    if extracted_bin is None:
+                        _log(f"[APEX] Échec extraction {cand.path.name} (7z/debugfs requis pour apex_payload.img).")
+                        continue
+                    # Extrait aussi com.android.runtime / com.android.i18n si présents pour les libs Bionic/ICU
+                    for extra_rel, label in (
+                        *[(r, "runtime") for r in env.runtime_apex_files[:1]],
+                        *[(r, "i18n") for r in env.i18n_apex_files[:1]],
+                    ):
+                        extra_ap = project_root / extra_rel
+                        if extra_ap.is_file():
+                            _extract_apex_readonly(extra_ap, base_tmp / label)
+                    for sub in ("art/lib64", "runtime/lib64/bionic", "runtime/lib64", "i18n/lib64"):
+                        lib_d = base_tmp / sub
+                        if lib_d.is_dir():
+                            extra_lib_dirs.append(lib_d)
+                    extracted_cand = Dex2OatCandidate(
+                        path=extracted_bin,
+                        source="apex_archive",
+                        elf_arch=inspect_elf_arch(extracted_bin),
+                        executable=True,
+                        needs_qemu=cand.needs_qemu,
+                        qemu_bin=cand.qemu_bin,
+                        status="ready_qemu" if cand.needs_qemu else "ready_native",
+                        detail=f"Extrait en lecture seule depuis {cand.path.name}",
+                    )
+                    ok_probe, probe_msg = _probe_dex2oat_runnable(extracted_cand, sys_root, extra_lib_dirs)
+                    if ok_probe:
+                        active_candidate = extracted_cand
+                        _log(f"[PROBE] OK sur {extracted_cand.path} ({extracted_cand.detail})")
+                        break
+                    _log(f"[PROBE] Rejeté ({extracted_cand.path.name}) : {probe_msg}")
+                    continue
+
+                if cand.status in ("ready_native", "ready_qemu"):
+                    ok_probe, probe_msg = _probe_dex2oat_runnable(cand, sys_root, extra_lib_dirs)
+                    if ok_probe:
+                        active_candidate = cand
+                        _log(f"[PROBE] OK sur {cand.path} ({cand.detail})")
+                        break
+                    _log(f"[PROBE] Rejeté ({cand.path}) : {probe_msg}")
+
+            if active_candidate is None:
+                if env.art_apex_files and not env.qemu_bin:
+                    warn = (
+                        f"dex2oat64 détecté dans {env.art_apex_files[0]} (arm64), mais aucun émulateur qemu-aarch64 "
+                        "ou dex2oat x86_64 exécutable n'a été trouvé : bascule automatique en purge_safe "
+                        "(zéro risque de bootloop). Installe qemu-user-static pour activer la régénération interne."
+                    )
+                else:
+                    warn = (
+                        f"Aucun dex2oat exécutable validé (scanné : dossier personnalisé, MIOSIGN_DEX2OAT, PATH, /opt, "
+                        f"projet et {len(env.art_apex_files)} conteneur(s) ART) : bascule automatique en purge_safe "
+                        "afin de garantir un boot propre."
+                    )
+                result.warnings.append(warn)
+                _log(f"[FALLBACK] {warn}")
+                result.mode_used = "purge_safe"
+                result.execution_mode = "purge_safe"
             else:
-                result.rebuilt_files.append(str(odex.relative_to(project_root)))
-                result.rebuilt_files.append(str(vdex.relative_to(project_root)))
+                result.dex2oat_used = str(active_candidate.path)
+                result.execution_mode = "qemu" if active_candidate.needs_qemu else "native"
+
+        total = len(resigned_packages)
+        sub_env = (
+            _build_dex2oat_env(active_candidate.path, sys_root, extra_lib_dirs)
+            if active_candidate is not None
+            else None
+        )
+
+        for idx, pkg in enumerate(resigned_packages, start=1):
+            rel_pkg = pkg.relative_to(project_root).as_posix() if pkg.is_relative_to(project_root) else str(pkg)
+            old_files = find_oat_artifacts_for_package(pkg)
+            if old_files:
+                oat_roots_touched.add(pkg.parent / "oat")
+            for old_f in old_files:
+                old_f.unlink(missing_ok=True)
+                result.purged_files.append(str(old_f.relative_to(project_root)))
+
+            if result.mode_used == "rebuild_dex2oat" and active_candidate is not None:
+                if not boot_image.is_file():
+                    msg = f"boot-image absent ({boot_image}) : {pkg.name} laissé sans oat/ pour régénération au boot."
+                    result.warnings.append(msg)
+                    _log(f"[SKIP] {rel_pkg} — boot-image absent")
+                    _emit(idx, total, f"Ignoré ({idx}/{total}) : {pkg.name}")
+                    continue
+
+                oat_dir = pkg.parent / "oat" / env.instruction_set
+                oat_dir.mkdir(parents=True, exist_ok=True)
+                odex = oat_dir / f"{pkg.stem}.odex"
+                vdex = oat_dir / f"{pkg.stem}.vdex"
+                odex_tmp = oat_dir / f".{pkg.stem}.odex.tmp"
+                vdex_tmp = oat_dir / f".{pkg.stem}.vdex.tmp"
+                art_tmp = oat_dir / f".{pkg.stem}.art.tmp"
+                art_final = oat_dir / f"{pkg.stem}.art"
+
+                cmd: list[str] = []
+                if active_candidate.needs_qemu and active_candidate.qemu_bin is not None:
+                    cmd.append(str(active_candidate.qemu_bin))
+                cmd.extend([
+                    str(active_candidate.path),
+                    f"--dex-file={pkg}",
+                    f"--oat-file={odex_tmp}",
+                    f"--output-vdex={vdex_tmp}",
+                    f"--instruction-set={env.instruction_set}",
+                    f"--compiler-filter={opts.compiler_filter}",
+                    f"--boot-image={boot_image}",
+                    f"--android-root={sys_root}",
+                    "--runtime-arg", "-Xms64m",
+                    "--runtime-arg", "-Xmx512m",
+                ])
+                if target_api >= 36 and bcp_pb.is_file():
+                    cmd.append(f"--updatable-bcp-packages-file={bcp_pb}")
+                if opts.use_project_profiles and boot_prof.is_file():
+                    cmd.append(f"--profile-file={boot_prof}")
+                if opts.generate_art_image:
+                    cmd.append(f"--app-image-file={art_tmp}")
+                if opts.avoid_storing_invocation:
+                    cmd.append("--avoid-storing-invocation")
+
+                try:
+                    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120, env=sub_env, check=False)
+                except (OSError, subprocess.TimeoutExpired) as exc:
+                    for tf in (odex_tmp, vdex_tmp, art_tmp):
+                        tf.unlink(missing_ok=True)
+                    result.failed_packages.append(rel_pkg)
+                    msg = f"dex2oat timeout/erreur pour {pkg.name} ({exc}) : laissé sans oat/ (repli sûr)."
+                    result.warnings.append(msg)
+                    _log(f"[FALLBACK] {rel_pkg} — {exc}")
+                    _emit(idx, total, f"Repli sûr ({idx}/{total}) : {pkg.name}")
+                    continue
+
+                ok_valid, valid_reason = _verify_art_outputs(odex_tmp, vdex_tmp)
+                if proc.returncode != 0 or not ok_valid:
+                    for tf in (odex_tmp, vdex_tmp, art_tmp):
+                        tf.unlink(missing_ok=True)
+                    result.failed_packages.append(rel_pkg)
+                    reason = valid_reason if proc.returncode == 0 else f"code {proc.returncode}"
+                    msg = f"dex2oat a échoué pour {pkg.name} ({reason}) : laissé en purge sûre."
+                    result.warnings.append(msg)
+                    _log(f"[FALLBACK] {rel_pkg} — {reason}")
+                else:
+                    os.replace(odex_tmp, odex)
+                    os.replace(vdex_tmp, vdex)
+                    result.rebuilt_files.append(str(odex.relative_to(project_root)))
+                    result.rebuilt_files.append(str(vdex.relative_to(project_root)))
+                    result.validated_files += 2
+                    if opts.generate_art_image and art_tmp.is_file() and art_tmp.stat().st_size > 16:
+                        os.replace(art_tmp, art_final)
+                        result.rebuilt_files.append(str(art_final.relative_to(project_root)))
+                        result.validated_files += 1
+                    else:
+                        art_tmp.unlink(missing_ok=True)
+                    _log(f"[COMPILÉ {idx}/{total}] {rel_pkg} · ELF/vdex vérifiés OK")
+                _emit(idx, total, f"Traitement ({idx}/{total}) : {pkg.name}")
+    finally:
+        if temp_apex_ctx is not None:
+            temp_apex_ctx.cleanup()
 
     for oat_root in oat_roots_touched:
         _cleanup_empty_dirs(oat_root)
 
+    result.elapsed_sec = round(time.monotonic() - t0, 2)
     return result
 
 
@@ -1266,6 +1963,7 @@ def run_art_maintenance(
     include_boot_images: bool = False,
     sync_mio: bool = True,
     backup: bool = True,
+    progress: ProgressFn | None = None,
 ) -> ArtResult:
     """Travaille directement sur place dans le projet cible (miroir ou projet sélectionné)."""
     from src.core.mio_sync import detect_mio_partitions, detect_partition_fs_type, synchronize_partition
@@ -1284,7 +1982,7 @@ def run_art_maintenance(
         host_art_dir=opts.host_art_dir,
     )
     pkgs = collect_project_packages(project_root, partitions)
-    res = process_art_for_packages(project_root, pkgs, effective_opts)
+    res = process_art_for_packages(project_root, pkgs, effective_opts, progress=progress)
 
     if action == "purge":
         # Purge aussi les résidus oat/ orphelins qui ne correspondent plus à un APK/JAR présent
@@ -3134,26 +3832,38 @@ class PipelineWorker(QThread):
 
 class ArtWorker(QThread):
     done = Signal(bool, object, str)
+    progress = Signal(int, int, str)
 
-    def __init__(self, project_root: Path, action: str, include_boot: bool) -> None:
+    def __init__(
+        self,
+        project_root: Path,
+        action: str,
+        include_boot: bool,
+        custom_dex2oat: str = "",
+    ) -> None:
         super().__init__()
         self.project_root = project_root
         self.action = action
         self.include_boot = include_boot
+        self.custom_dex2oat = custom_dex2oat.strip()
 
     def run(self) -> None:
         try:
+            opts = ArtOptions(mode="purge_safe" if self.action == "purge" else "rebuild_dex2oat")
+            if self.custom_dex2oat:
+                opts.host_art_dir = Path(self.custom_dex2oat)
             if self.action == "scan":
-                env = discover_art_environment(self.project_root, ArtOptions())
+                env = discover_art_environment(self.project_root, opts)
                 self.done.emit(True, {"kind": "scan", "env": env}, "")
             else:
                 res = run_art_maintenance(
                     self.project_root,
-                    ArtOptions(mode="purge_safe" if self.action == "purge" else "rebuild_dex2oat"),
+                    opts,
                     action=self.action,
                     include_boot_images=self.include_boot,
                     sync_mio=True,
                     backup=True,
+                    progress=lambda d, t, m: self.progress.emit(d, t, m),
                 )
                 self.done.emit(True, {"kind": self.action, "res": res}, "")
         except Exception as exc:
@@ -3824,6 +4534,15 @@ class MioSignWindow(QMainWindow):
         self.art_include_boot = QCheckBox("Inclure les images boot-*.{art,oat,vdex}")
         cp_lay.addWidget(self.art_include_boot)
 
+        d2o_row = QHBoxLayout()
+        self.art_dex2oat_edit = QLineEdit()
+        self.art_dex2oat_edit.setPlaceholderText("Auto-détection multi-sources (optionnel : chemin vers dex2oat ou dossier ART)")
+        btn_d2o = QPushButton("Choisir dex2oat…")
+        btn_d2o.clicked.connect(self._browse_custom_dex2oat)
+        d2o_row.addWidget(self.art_dex2oat_edit, 1)
+        d2o_row.addWidget(btn_d2o)
+        cp_lay.addLayout(d2o_row)
+
         act_row = QHBoxLayout()
         self.btn_art_purge = QPushButton("Supprimer les caches ART")
         self.btn_art_purge.setObjectName("dangerBtn")
@@ -3831,10 +4550,19 @@ class MioSignWindow(QMainWindow):
         self.btn_art_rebuild = QPushButton("Régénérer via dex2oat")
         self.btn_art_rebuild.setObjectName("primaryBtn")
         self.btn_art_rebuild.clicked.connect(lambda: self._start_art("rebuild"))
+        self.btn_art_copy = QPushButton("Copier log")
+        self.btn_art_copy.clicked.connect(lambda: QApplication.clipboard().setText(self.art_log.toPlainText()))
         act_row.addWidget(self.btn_art_purge)
         act_row.addWidget(self.btn_art_rebuild)
         act_row.addStretch(1)
+        act_row.addWidget(self.btn_art_copy)
         cp_lay.addLayout(act_row)
+
+        self.art_progress = QProgressBar()
+        self.art_progress.setRange(0, 100)
+        self.art_progress.setValue(0)
+        self.art_progress.setFormat("Prêt")
+        cp_lay.addWidget(self.art_progress)
         lay.addWidget(card_p)
 
         self.art_log = QTextEdit()
@@ -3849,38 +4577,69 @@ class MioSignWindow(QMainWindow):
             self.art_proj_edit.setText(d)
             self._start_art("scan")
 
+    def _browse_custom_dex2oat(self) -> None:
+        d = QFileDialog.getExistingDirectory(self, "Dossier contenant dex2oat (optionnel)")
+        if d:
+            self.art_dex2oat_edit.setText(d)
+            if _valid_dir(self.art_proj_edit.text()) is not None:
+                self._start_art("scan")
+
     def _start_art(self, action: str) -> None:
         proj = _valid_dir(self.art_proj_edit.text())
         if proj is None:
             QMessageBox.warning(self, "Dossier introuvable", "Sélectionne un projet Mio-Kitchen valide pour Cache ART.")
             return
         self._set_busy(True)
-        worker = ArtWorker(proj, action, self.art_include_boot.isChecked())
+        self.art_progress.setValue(0)
+        self.art_progress.setFormat("Analyse en cours…" if action == "scan" else "Traitement ART en cours…")
+        worker = ArtWorker(proj, action, self.art_include_boot.isChecked(), self.art_dex2oat_edit.text())
         self._active_worker = worker
+        worker.progress.connect(self._on_art_progress)
         worker.done.connect(self._on_art_done)
         worker.start()
+
+    def _on_art_progress(self, done: int, total: int, message: str) -> None:
+        pct = int((done / max(total, 1)) * 100)
+        self.art_progress.setValue(pct)
+        self.art_progress.setFormat(f"{pct}% — {message}")
 
     def _on_art_done(self, ok: bool, payload: dict, err: str) -> None:
         self._set_busy(False)
         if not ok:
+            self.art_progress.setFormat("Erreur")
             self.art_log.append(f"[ERREUR] {err}")
             QMessageBox.warning(self, "Erreur Cache ART", err)
             return
         kind = payload.get("kind")
         if kind == "scan":
             env = payload["env"]
+            self.art_progress.setValue(100)
+            self.art_progress.setFormat("Scan terminé")
             self.art_log.append(
                 f"[SCAN] root={env.android_root} · SDK={env.api_level or '?'} ({env.instruction_set}) · "
                 f"boot={len(env.boot_images)} · classpaths={len(env.classpath_files)} · "
                 f"profils={len(env.profile_files)} · oat={env.oat_files_count} · "
-                f"dex2oat={env.host_dex2oat or 'absent'}"
+                f"qemu={env.qemu_bin or 'absent'} · sources={len(env.candidates)}"
             )
+            if env.candidates:
+                for cand in env.candidates[:6]:
+                    self.art_log.append(f"  [DETECT:{cand.status}] {cand.path} — {cand.detail}")
+            else:
+                self.art_log.append("  [DETECT] Aucun dex2oat ni conteneur ART trouvé.")
         else:
             res = payload["res"]
-            self.art_log.append(
-                f"[{str(kind).upper()}] mode={res.mode_used} · purgés={len(res.purged_files)} · compilés={len(res.rebuilt_files)}"
+            self.art_progress.setValue(100)
+            self.art_progress.setFormat(
+                f"Terminé ({res.execution_mode}) — {res.elapsed_sec}s"
             )
-            for w in res.warnings:
+            self.art_log.append(
+                f"[{str(kind).upper()}] mode={res.mode_used} ({res.execution_mode}) · "
+                f"purgés={len(res.purged_files)} · compilés={len(res.rebuilt_files)} · "
+                f"vérifiés={res.validated_files} · replis={len(res.failed_packages)} · {res.elapsed_sec}s"
+            )
+            for line in res.logs[-40:]:
+                self.art_log.append(f"  {line}")
+            for w in res.warnings[:10]:
                 self.art_log.append(f"  [NOTE] {w}")
 
 
@@ -4193,6 +4952,60 @@ def test_zipalign_env_and_probe_detects_missing_tools(tmp_path: Path) -> None:
     )
     issues = probe_signing_tools(missing_cfg)
     assert len(issues) >= 3
+
+
+def test_dex2oat_discovery_finds_nested_elf_and_ignores_junk(tmp_path: Path) -> None:
+    import struct
+    from src.core.art_cache import discover_dex2oat_candidates, inspect_elf_arch
+
+    nested = tmp_path / "tools" / "deep" / "bin"
+    nested.mkdir(parents=True)
+    # Faux fichier texte nommé dex2oat (doit être ignoré)
+    junk = nested / "dex2oat_fake"
+    junk.write_text("not an elf binary", encoding="utf-8")
+    # Vrai en-tête ELF64 little-endian x86_64 (e_machine = 0x3E)
+    good = nested / "dex2oat64"
+    elf_hdr = b"\\x7fELF" + bytes([2, 1, 1, 0]) + b"\\x00" * 8 + struct.pack("<HH", 2, 0x3E) + b"\\x00" * 16
+    good.write_bytes(elf_hdr)
+    good.chmod(0o755)
+    # En-tête ELF64 arm64 (e_machine = 0xB7)
+    arm_bin = tmp_path / "system" / "apex" / "com.android.art" / "bin" / "dex2oat64"
+    arm_bin.parent.mkdir(parents=True)
+    arm_hdr = b"\\x7fELF" + bytes([2, 1, 1, 0]) + b"\\x00" * 8 + struct.pack("<HH", 2, 0xB7) + b"\\x00" * 16
+    arm_bin.write_bytes(arm_hdr)
+    arm_bin.chmod(0o755)
+
+    assert inspect_elf_arch(junk) == "invalid"
+    assert inspect_elf_arch(good) == "x86_64"
+    assert inspect_elf_arch(arm_bin) == "arm64"
+
+    found = discover_dex2oat_candidates(tmp_path, ArtOptions(host_art_dir=tmp_path / "nonexistent_dir"))
+    paths = {c.path for c in found}
+    assert good.resolve() in paths
+    assert arm_bin.resolve() in paths
+    assert junk.resolve() not in paths
+
+
+def test_verify_art_outputs_and_apex_detection(tmp_path: Path) -> None:
+    from src.core.art_cache import _verify_art_outputs, discover_dex2oat_candidates
+
+    apex = tmp_path / "system" / "system" / "apex" / "com.android.art.capex"
+    apex.parent.mkdir(parents=True)
+    apex.write_bytes(b"capex-placeholder")
+
+    cands = discover_dex2oat_candidates(tmp_path, ArtOptions(host_art_dir=tmp_path / "empty_dir"))
+    assert any(c.source == "apex_archive" and c.path == apex.resolve() for c in cands)
+
+    odex = tmp_path / "Demo.odex"
+    vdex = tmp_path / "Demo.vdex"
+    odex.write_bytes(b"bad-header-data-0123456789")
+    vdex.write_bytes(b"vdex-0123456789")
+    ok_bad, _ = _verify_art_outputs(odex, vdex)
+    assert not ok_bad
+
+    odex.write_bytes(b"\\x7fELF" + b"\\x00" * 32)
+    ok_good, _ = _verify_art_outputs(odex, vdex)
+    assert ok_good
 `;
 }
 

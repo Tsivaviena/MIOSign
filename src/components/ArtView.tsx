@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { FolderOpen, RefreshCw, Trash2, Wrench } from 'lucide-react';
+import { Check, Copy, FolderOpen, RefreshCw, Trash2, Wrench } from 'lucide-react';
 import type { ArtConfig } from '../types/workspace';
 
 interface ArtViewProps {
@@ -8,6 +8,7 @@ interface ArtViewProps {
   oatFilesCount: number;
   lastArtLog: string[];
   onChangeArtProjectPath: (path: string) => void;
+  onChangeHostArtDir: (path: string) => void;
   onScanArt: () => void;
   onRunMaintenance: (action: 'purge' | 'rebuild', includeBootImages: boolean) => void;
 }
@@ -18,11 +19,23 @@ export function ArtView({
   oatFilesCount,
   lastArtLog,
   onChangeArtProjectPath,
+  onChangeHostArtDir,
   onScanArt,
   onRunMaintenance,
 }: ArtViewProps) {
   const [includeBoot, setIncludeBoot] = useState(false);
+  const [copied, setCopied] = useState(false);
   const folderInputRef = useRef<HTMLInputElement>(null);
+
+  const handleCopyLog = async () => {
+    try {
+      await navigator.clipboard.writeText(lastArtLog.join('\n'));
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      setCopied(false);
+    }
+  };
 
   const handlePickFolder = (event: React.ChangeEvent<HTMLInputElement>) => {
     const files = event.target.files;
@@ -93,6 +106,20 @@ export function ArtView({
           Inclure aussi les images <span className="font-mono text-xs">boot-*.&#123;art,oat,vdex&#125;</span>
         </label>
 
+        <div className="pt-1">
+          <label htmlFor="art-custom-dex2oat" className="block text-xs font-medium text-slate-600 mb-1">
+            Chemin dex2oat personnalisé (optionnel — auto-détection multi-sources active)
+          </label>
+          <input
+            id="art-custom-dex2oat"
+            type="text"
+            value={art.hostArtDir}
+            onChange={(e) => onChangeHostArtDir(e.target.value)}
+            placeholder="/chemin/vers/dex2oat64 ou dossier contenant dex2oat"
+            className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-mono text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+          />
+        </div>
+
         <div className="flex flex-wrap items-center gap-2.5 pt-2">
           <button
             type="button"
@@ -157,12 +184,44 @@ export function ArtView({
 
       {lastArtLog.length > 0 && (
         <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
-          <div className="px-5 py-3 border-b border-slate-200 text-sm font-semibold text-slate-900">
-            Journal Cache ART
+          <div className="px-5 py-3 border-b border-slate-200 flex items-center justify-between gap-3">
+            <span className="text-sm font-semibold text-slate-900">Journal Cache ART</span>
+            <button
+              type="button"
+              onClick={handleCopyLog}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+            >
+              {copied ? (
+                <>
+                  <Check className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+                  Copié
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+                  Copier
+                </>
+              )}
+            </button>
           </div>
-          <div className="bg-slate-950 text-slate-200 p-4 font-mono text-xs leading-relaxed space-y-1">
+          <div className="bg-slate-950 text-slate-200 p-4 font-mono text-xs leading-relaxed space-y-1 max-h-64 overflow-y-auto">
             {lastArtLog.map((line, i) => (
-              <div key={i}>{line}</div>
+              <div
+                key={i}
+                className={
+                  /\[ERREUR\]/.test(line)
+                    ? 'text-red-300'
+                    : /\[DETECT|\[PROBE|\[APEX/.test(line)
+                    ? 'text-sky-300'
+                    : /\[COMPILÉ|\[OK/.test(line)
+                    ? 'text-emerald-300'
+                    : /\[NOTE\]|\[FALLBACK\]/.test(line)
+                    ? 'text-amber-300'
+                    : 'text-slate-200'
+                }
+              >
+                {line}
+              </div>
             ))}
           </div>
         </section>
