@@ -1882,11 +1882,15 @@ def _probe_dex2oat_runnable(
         _append_debug_log(f"[PROBE-RAW] flag={flag} rc={proc.returncode} ({elapsed}s) lines={len(meaningful)}")
 
         # IMPORTANT : vérifier le succès AVANT les marqueurs texte (l'aide --help peut contenir 'not found')
-        is_usage = ("dex2oat" in low and ("usage:" in low or "--dex-file" in low or "--oat-file" in low)) or ("usage: dex2oat" in low)
+        is_usage = (
+            ("dex2oat" in low and ("usage:" in low or "--dex-file" in low or "--oat-file" in low))
+            or ("usage: dex2oat" in low)
+            or ("see log for usage error information" in low)
+        )
         if proc.returncode == 0 and (is_usage or flag == "--version"):
             return True, f"OK ({flag}, {elapsed}s)"
         if proc.returncode == 1 and is_usage and not any(mk in combined for mk in link_markers):
-            return True, f"OK ({flag}, rc=1 usage, {elapsed}s)"
+            return True, f"OK ({flag}, rc=1 dex2oat actif, {elapsed}s)"
 
         link_lines = [ln for ln in meaningful if any(mk in ln for mk in link_markers)]
         if link_lines:
@@ -2174,8 +2178,6 @@ def process_art_for_packages(
     sys_root = project_root / env.android_root
     target_api = env.api_level or opts.api_level
     boot_image, boot_candidates = _select_boot_image(project_root, sys_root, env, opts)
-    bcp_pb = sys_root / "etc" / "classpaths" / "bootclasspath.pb"
-    boot_prof = sys_root / "etc" / "boot-image.prof"
     oat_roots_touched: set[Path] = set()
 
     if opts.mode == "rebuild_dex2oat":
@@ -2412,6 +2414,9 @@ def process_art_for_packages(
             else None
         )
 
+        consecutive_failures = 0
+        circuit_tripped = False
+
         for idx, pkg in enumerate(resigned_packages, start=1):
             rel_pkg = pkg.relative_to(project_root).as_posix() if pkg.is_relative_to(project_root) else str(pkg)
             old_files = find_oat_artifacts_for_package(pkg)
@@ -2421,12 +2426,23 @@ def process_art_for_packages(
                 old_f.unlink(missing_ok=True)
                 result.purged_files.append(str(old_f.relative_to(project_root)))
 
-            if result.mode_used == "rebuild_dex2oat" and active_candidate is not None:
+            if result.mode_used == "rebuild_dex2oat" and active_candidate is not None and not circuit_tripped:
                 if not boot_image.is_file():
                     msg = f"boot-image absent ({boot_image}) : {pkg.name} laissé sans oat/ pour régénération au boot."
                     result.warnings.append(msg)
                     _log(f"[SKIP] {rel_pkg} — boot-image absent")
                     _emit(idx, total, f"Ignoré ({idx}/{total}) : {pkg.name}")
+                    continue
+
+                # Ignorer proprement les APK/JAR sans bytecode (.dex), ex: overlays ressources
+                has_dex = False
+                try:
+                    with zipfile.ZipFile(pkg, "r") as zf:
+                        has_dex = any(n.endswith(".dex") for n in zf.namelist())
+                except (zipfile.BadZipFile, OSError):
+                    has_dex = False
+                if not has_dex:
+                    _emit(idx, total, f"Sans .dex ({idx}/{total}) : {pkg.name}")
                     continue
 
                 oat_dir = pkg.parent / "oat" / env.instruction_set
@@ -2438,6 +2454,7 @@ def process_art_for_packages(
                 art_tmp = oat_dir / f".{pkg.stem}.art.tmp"
                 art_final = oat_dir / f"{pkg.stem}.art"
                 dev_oat_loc = _compute_device_oat_location(project_root, pkg, env.instruction_set)
+                pkg_prof = pkg.with_name(f"{pkg.name}.prof")
 
                 cmd: list[str] = []
                 if active_candidate.needs_qemu and active_candidate.qemu_bin is not None:
@@ -2455,16 +2472,13 @@ def process_art_for_packages(
                     f"--compiler-filter={opts.compiler_filter}",
                     f"--boot-image={boot_image}",
                     f"--android-root={sys_root}",
-                    "--runtime-arg", "-Xnorelocate",
                     "--runtime-arg", "-Xms64m",
                     "--runtime-arg", "-Xmx512m",
                 ])
-                if target_api >= 36 and bcp_pb.is_file():
-                    cmd.append(f"--updatable-bcp-packages-file={bcp_pb}")
-                if opts.use_project_profiles and boot_prof.is_file():
-                    cmd.append(f"--profile-file={boot_prof}")
-                if opts.generate_art_image:
-                    cmd.append(f"--app-image-file={art_tmp}")
+                if opts.use_project_profiles and pkg_prof.is_file():
+                    cmd.append(f"--profile-file={pkg_prof}")
+                    if opts.generate_art_image:
+                        cmd.append(f"--app-image-file={art_tmp}")
                 if opts.avoid_storing_invocation:
                     cmd.append("--avoid-storing-invocation")
 
@@ -2476,41 +2490,53 @@ def process_art_for_packages(
                     for tf in (odex_tmp, vdex_tmp, art_tmp):
                         tf.unlink(missing_ok=True)
                     result.failed_packages.append(rel_pkg)
+                    consecutive_failures += 1
                     msg = f"dex2oat timeout/erreur pour {pkg.name} ({exc}) : laissé sans oat/ (repli sûr)."
                     result.warnings.append(msg)
                     _log(f"[FALLBACK {idx}/{total}] {rel_pkg} — {exc}")
                     _emit(idx, total, f"Repli sûr ({idx}/{total}) : {pkg.name}")
-                    continue
-
-                pkg_dt = round(time.monotonic() - pkg_t0, 2)
-                ok_valid, valid_reason = _verify_art_outputs(odex_tmp, vdex_tmp)
-                if proc.returncode != 0 or not ok_valid:
-                    for tf in (odex_tmp, vdex_tmp, art_tmp):
-                        tf.unlink(missing_ok=True)
-                    result.failed_packages.append(rel_pkg)
-                    err_lines = _filter_noise_lines((proc.stdout or "") + "\\n" + (proc.stderr or ""))
-                    detail_err = " | ".join(err_lines[-4:])
-                    reason = valid_reason if proc.returncode == 0 else f"code {proc.returncode}"
-                    msg = f"dex2oat a échoué pour {pkg.name} ({reason}) : laissé en purge sûre."
-                    result.warnings.append(msg)
-                    _append_debug_log(f"[COMPILE-ERR {idx}/{total}] {rel_pkg} rc={proc.returncode} {pkg_dt}s\\n{proc.stderr or ''}")
-                    _log(f"[FALLBACK {idx}/{total}] {rel_pkg} — {reason} ({pkg_dt}s){(' | ' + detail_err) if detail_err else ''}")
                 else:
-                    os.replace(odex_tmp, odex)
-                    os.replace(vdex_tmp, vdex)
-                    odex_sz = odex.stat().st_size
-                    vdex_sz = vdex.stat().st_size
-                    result.rebuilt_files.append(str(odex.relative_to(project_root)))
-                    result.rebuilt_files.append(str(vdex.relative_to(project_root)))
-                    result.validated_files += 2
-                    if opts.generate_art_image and art_tmp.is_file() and art_tmp.stat().st_size > 16:
-                        os.replace(art_tmp, art_final)
-                        result.rebuilt_files.append(str(art_final.relative_to(project_root)))
-                        result.validated_files += 1
+                    pkg_dt = round(time.monotonic() - pkg_t0, 2)
+                    ok_valid, valid_reason = _verify_art_outputs(odex_tmp, vdex_tmp)
+                    if proc.returncode != 0 or not ok_valid:
+                        for tf in (odex_tmp, vdex_tmp, art_tmp):
+                            tf.unlink(missing_ok=True)
+                        result.failed_packages.append(rel_pkg)
+                        consecutive_failures += 1
+                        err_lines = _filter_noise_lines((proc.stdout or "") + "\\n" + (proc.stderr or ""))
+                        detail_err = " | ".join(err_lines[-4:])
+                        reason = valid_reason if proc.returncode == 0 else f"code {proc.returncode}"
+                        msg = f"dex2oat a échoué pour {pkg.name} ({reason}) : laissé en purge sûre."
+                        result.warnings.append(msg)
+                        _append_debug_log(f"[COMPILE-ERR {idx}/{total}] {rel_pkg} rc={proc.returncode} {pkg_dt}s\\n{proc.stderr or ''}")
+                        _log(f"[FALLBACK {idx}/{total}] {rel_pkg} — {reason} ({pkg_dt}s){(' | ' + detail_err) if detail_err else ''}")
                     else:
-                        art_tmp.unlink(missing_ok=True)
-                    _log(f"[COMPILÉ {idx}/{total}] {rel_pkg} · odex={odex_sz}o vdex={vdex_sz}o ({pkg_dt}s) OK")
-                _emit(idx, total, f"Traitement ({idx}/{total}) : {pkg.name}")
+                        consecutive_failures = 0
+                        os.replace(odex_tmp, odex)
+                        os.replace(vdex_tmp, vdex)
+                        odex_sz = odex.stat().st_size
+                        vdex_sz = vdex.stat().st_size
+                        result.rebuilt_files.append(str(odex.relative_to(project_root)))
+                        result.rebuilt_files.append(str(vdex.relative_to(project_root)))
+                        result.validated_files += 2
+                        if opts.generate_art_image and art_tmp.is_file() and art_tmp.stat().st_size > 16:
+                            os.replace(art_tmp, art_final)
+                            result.rebuilt_files.append(str(art_final.relative_to(project_root)))
+                            result.validated_files += 1
+                        else:
+                            art_tmp.unlink(missing_ok=True)
+                        _log(f"[COMPILÉ {idx}/{total}] {rel_pkg} · odex={odex_sz}o vdex={vdex_sz}o ({pkg_dt}s) OK")
+                    _emit(idx, total, f"Traitement ({idx}/{total}) : {pkg.name}")
+
+                if result.validated_files == 0 and consecutive_failures >= 5:
+                    circuit_tripped = True
+                    result.mode_used = "purge_safe"
+                    warn = (
+                        "5 échecs consécutifs de dex2oat64 avec 0 fichier compilé : arrêt rapide et "
+                        "bascule en purge_safe sur le reste du projet (voir /tmp/miosign_art_debug.log)."
+                    )
+                    result.warnings.append(warn)
+                    _log(f"[FALLBACK] {warn}")
     finally:
         if temp_apex_ctx is not None:
             temp_apex_ctx.cleanup()
@@ -5743,6 +5769,27 @@ def test_qemu_sysroot_links_android_linker64_and_apexes(tmp_path: Path) -> None:
     )
     ok_h, msg_h = _probe_dex2oat_runnable(cand_help, sys_root, qemu_sysroot=sysroot_out, android_data_dir=data_dir)
     assert ok_h, f"Expected usage help containing 'not found' to pass when rc=0, got: {msg_h}"
+
+    # Vérifier le message réel d'Android 12-16 dex2oat64 (rc=1 + 'See log for usage error information')
+    usage_err_qemu = tmp_path / "qemu-usage-err.sh"
+    usage_err_qemu.write_text(
+        "#!/bin/sh\\n"
+        "echo 'See log for usage error information' >&2\\n"
+        "exit 1\\n",
+        encoding="utf-8",
+    )
+    usage_err_qemu.chmod(0o755)
+    cand_ue = Dex2OatCandidate(
+        path=fake_dex,
+        source="apex_archive",
+        elf_arch="arm64",
+        executable=True,
+        needs_qemu=True,
+        qemu_bin=usage_err_qemu,
+        status="ready_qemu",
+    )
+    ok_ue, msg_ue = _probe_dex2oat_runnable(cand_ue, sys_root, qemu_sysroot=sysroot_out, android_data_dir=data_dir)
+    assert ok_ue, f"Expected Android dex2oat64 rc=1 UsageError to pass probe, got: {msg_ue}"
 
     # Vérifier _select_boot_image et _compute_device_oat_location
     from src.core.art_cache import ArtEnvironment, _compute_device_oat_location, _select_boot_image
