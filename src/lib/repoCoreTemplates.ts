@@ -1724,7 +1724,7 @@ def _build_qemu_android_sysroot(
     ]
     ld_cfg_path = sysroot_dir / "linkerconfig" / "ld.config.txt"
     ld_cfg_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_prefix = tempfile.gettempdir().rstrip("/") or "/tmp"
+    tmp_prefix = str(sysroot_dir.parent.parent.resolve()).rstrip("/")
     ns_block = [
         "namespace.default.isolated = false",
         "namespace.default.visible = true",
@@ -1733,14 +1733,12 @@ def _build_qemu_android_sysroot(
         "namespace.default.permitted.paths = /",
     ]
     ld_lines = [
-        f"dir.default = {tmp_prefix}",
+        *([f"dir.default = {tmp_prefix}"] if tmp_prefix else []),
         "dir.apex = /apex",
         "dir.home = /home",
         "dir.opt = /opt",
         "",
-        "[default]",
-        *ns_block,
-        "",
+        *([ "[default]", *ns_block, ""] if tmp_prefix else []),
         "[apex]",
         *ns_block,
         "",
