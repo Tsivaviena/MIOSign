@@ -3840,8 +3840,6 @@ def scan_trust_graph(
     keep_oem_untouched: bool = True,
 ):
     """Analyse complète en lecture seule : partitions, SAR, mac_permissions, manifestes AXML et certificats v1/v2/v3."""
-    import os
-
     partitions = detect_mio_partitions(project_root)
     mac_files = find_all_mac_permissions(project_root, partitions)
     mac_rules = build_mac_rule_index(mac_files)
@@ -4974,6 +4972,7 @@ from PySide6.QtWidgets import (
     QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
+    QTabWidget,
     QTextEdit,
     QVBoxLayout,
     QWidget,
@@ -5150,6 +5149,31 @@ QProgressBar {
 QProgressBar::chunk {
     background-color: #1d4ed8;
     border-radius: 4px;
+}
+QTabWidget::pane {
+    border: none;
+    background-color: transparent;
+}
+QTabBar::tab {
+    padding: 8px 16px;
+    margin-right: 4px;
+    border: 1px solid #e2e8f0;
+    border-bottom: none;
+    border-top-left-radius: 8px;
+    border-top-right-radius: 8px;
+    background-color: #f1f5f9;
+    color: #475569;
+    font-weight: 500;
+}
+QTabBar::tab:selected {
+    background-color: #ffffff;
+    color: #1d4ed8;
+    font-weight: 600;
+    border-color: #cbd5e1;
+}
+QTabBar::tab:hover:!selected {
+    background-color: #e2e8f0;
+    color: #0f172a;
 }
 """
 
@@ -5372,7 +5396,7 @@ class PipelineWorker(QThread):
                     head += f"\\n… (+{len(summary.errors) - 6} autre(s) erreur(s) dans le journal)"
                 self.done.emit(False, head, summary.working_project)
             else:
-                extra = f" · ART annulé" if summary.art_cancelled else ""
+                extra = " · ART annulé" if summary.art_cancelled else ""
                 msg = (
                     f"Terminé ({'Simulation' if self.dry_run else summary.output_mode}) en {summary.elapsed_sec}s : "
                     f"{summary.signed_count} signé(s) · {summary.skipped_oem_count} OEM/GMS · "
@@ -5508,7 +5532,7 @@ class MioSignWindow(QMainWindow):
         root_lay.setContentsMargins(0, 0, 0, 0)
         root_lay.setSpacing(0)
 
-        # Barre latérale (5 onglets : Accueil, Key Maker, Signer, APK seul, Cache ART)
+        # Barre latérale (4 onglets : Accueil, Key Maker, Signer, Cache ART)
         sidebar = QFrame()
         sidebar.setObjectName("sidebar")
         sidebar.setFixedWidth(210)
@@ -5527,7 +5551,7 @@ class MioSignWindow(QMainWindow):
         self.nav_group = QButtonGroup(self)
         self.nav_group.setExclusive(True)
         self.nav_buttons: list[QPushButton] = []
-        for idx, label in enumerate(("Accueil", "Key Maker", "Signer", "APK seul", "Cache ART")):
+        for idx, label in enumerate(("Accueil", "Key Maker", "Signer", "Cache ART")):
             btn = QPushButton(label)
             btn.setObjectName("navBtn")
             btn.setCheckable(True)
@@ -5575,7 +5599,6 @@ class MioSignWindow(QMainWindow):
         self.stack.addWidget(self._build_home_page())
         self.stack.addWidget(self._build_keymaker_page())
         self.stack.addWidget(self._build_signer_page())
-        self.stack.addWidget(self._build_single_apk_page())
         self.stack.addWidget(self._build_art_page())
         right_lay.addWidget(self.stack, 1)
 
@@ -5587,7 +5610,6 @@ class MioSignWindow(QMainWindow):
         self.breadcrumb.setText(f"MioSign  /  {label}")
         if idx == 2:
             self._refresh_signer_header()
-        elif idx == 3:
             if self._last_bundle_path and not self.single_key_edit.text().strip():
                 self.single_key_edit.setText(self._last_bundle_path)
             if self._active_project is not None and not self.single_proj_edit.text().strip():
@@ -5908,6 +5930,13 @@ class MioSignWindow(QMainWindow):
         self.sign_project_label.setObjectName("muted")
         lay.addWidget(self.sign_project_label)
 
+        self.signer_tabs = QTabWidget()
+
+        rom_tab = QWidget()
+        rom_lay = QVBoxLayout(rom_tab)
+        rom_lay.setContentsMargins(0, 12, 0, 0)
+        rom_lay.setSpacing(14)
+
         card_opts, co_lay = _make_card()
         form = QFormLayout()
         form.setSpacing(10)
@@ -5984,7 +6013,7 @@ class MioSignWindow(QMainWindow):
         act_row.addWidget(self.btn_copy_log)
         act_row.addWidget(self.btn_export_log)
         co_lay.addLayout(act_row)
-        lay.addWidget(card_opts)
+        rom_lay.addWidget(card_opts)
 
         # Barre de progression & compteurs live
         stats_row = QHBoxLayout()
@@ -5995,20 +6024,24 @@ class MioSignWindow(QMainWindow):
         stats_row.addWidget(self.sign_phase_label)
         stats_row.addStretch(1)
         stats_row.addWidget(self.sign_stats_label)
-        lay.addLayout(stats_row)
+        rom_lay.addLayout(stats_row)
 
         self.sign_progress = QProgressBar()
         self.sign_progress.setRange(0, 100)
         self.sign_progress.setValue(0)
         self.sign_progress.setFixedHeight(8)
-        lay.addWidget(self.sign_progress)
+        rom_lay.addWidget(self.sign_progress)
 
         self._sign_raw_logs: list[str] = []
         self._last_target_dir: str = ""
         self.sign_log = QTextEdit()
         self.sign_log.setObjectName("logBox")
         self.sign_log.setReadOnly(True)
-        lay.addWidget(self.sign_log, 1)
+        rom_lay.addWidget(self.sign_log, 1)
+
+        self.signer_tabs.addTab(rom_tab, "ROM complète")
+        self.signer_tabs.addTab(self._build_single_apk_tab(), "APK individuel")
+        lay.addWidget(self.signer_tabs, 1)
         return page
 
     def _append_sign_log(self, line: str) -> None:
@@ -6154,17 +6187,13 @@ class MioSignWindow(QMainWindow):
             self._append_sign_log(f"[ERREUR] {msg}")
             QMessageBox.warning(self, "Exécution stoppée", msg)
 
-    # ------------------------------------------------------------------ APK SEUL
-    def _build_single_apk_page(self) -> QWidget:
+    # ------------------------------------------------------------------ APK INDIVIDUEL (sous-onglet de Signer)
+    def _build_single_apk_tab(self) -> QWidget:
         page = QWidget()
-        page.setObjectName("contentArea")
         lay = QVBoxLayout(page)
-        lay.setContentsMargins(24, 22, 24, 22)
-        lay.setSpacing(16)
+        lay.setContentsMargins(0, 12, 0, 0)
+        lay.setSpacing(14)
 
-        title = QLabel("Signer un APK individuel")
-        title.setObjectName("pageTitle")
-        lay.addWidget(title)
         desc = QLabel(
             "Signe ou met à jour un seul APK avec ton fichier .key. "
             "MioSign détecte automatiquement le bon rôle (clé déjà utilisée, mac_permissions.xml ou sharedUserId)."
