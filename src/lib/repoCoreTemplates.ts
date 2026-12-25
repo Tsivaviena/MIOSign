@@ -997,14 +997,17 @@ from __future__ import annotations
 
 import os
 import platform
+import queue
 import re
 import shutil
 import struct
 import subprocess
 import tempfile
+import threading
 import time
 import zipfile
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1068,6 +1071,10 @@ class ArtOptions:
     avoid_storing_invocation: bool = ${state.art.avoidStoringInvocation ? 'True' : 'False'}
     use_project_profiles: bool = ${state.art.useProjectProfiles ? 'True' : 'False'}
     host_art_dir: Path = Path(${pyStr(state.art.hostArtDir)})
+    workers: int = 0  # 0 = auto anti-chauffe (~50% des cœurs, max 4)
+    eco_mode: bool = True  # -j1 par worker + nice -n 10 + légère pause thermique
+    only_existing_oat: bool = False  # True = ne recompile que les paquets ayant déjà un cache oat/
+    cool_pause_ms: int = 200  # pause interruptible entre paquets en mode éco
 
 
 @dataclass
@@ -1112,8 +1119,19 @@ class ArtResult:
     elapsed_sec: float = 0.0
     dex2oat_used: str | None = None
     execution_mode: str = "none"  # native | qemu | purge_safe
+    skipped_packages: int = 0
+    workers_used: int = 1
+    cancelled: bool = False
     warnings: list[str] = field(default_factory=list)
     logs: list[str] = field(default_factory=list)
+
+
+def recommended_art_workers(cpu_count: int | None = None) -> int:
+    """Calcule un nombre sûr de workers parallèles pour rester fluide et limiter la chauffe CPU."""
+    cores = max(1, int(cpu_count if cpu_count is not None else (os.cpu_count() or 1)))
+    if cores <= 2:
+        return 1
+    return max(1, min(4, cores // 2))
 
 
 def _host_arch() -> str:
@@ -2168,6 +2186,54 @@ def _cleanup_empty_dirs(root: Path) -> None:
         pass
 
 
+def _run_dex2oat_interruptible(
+    cmd: list[str],
+    *,
+    env: dict[str, str] | None,
+    timeout: float,
+    cancel_event: threading.Event | None,
+) -> subprocess.CompletedProcess[str] | None:
+    """Exécute dex2oat sans interblocage de pipe et permet une annulation propre en ~0,25 s."""
+    with subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=env,
+    ) as proc:
+        deadline = time.monotonic() + timeout
+        while True:
+            if cancel_event is not None and cancel_event.is_set():
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=2)
+                return None
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                proc.kill()
+                proc.communicate()
+                raise subprocess.TimeoutExpired(cmd, timeout)
+            try:
+                out_s, err_s = proc.communicate(timeout=min(0.25, remaining))
+                return subprocess.CompletedProcess(cmd, proc.returncode, out_s, err_s)
+            except subprocess.TimeoutExpired:
+                continue
+
+
+def _pause_interruptible(pause_ms: int, cancel_event: threading.Event | None) -> bool:
+    """Pause thermique interruptible. Retourne True si l'annulation a été demandée."""
+    if pause_ms <= 0:
+        return bool(cancel_event is not None and cancel_event.is_set())
+    pause_s = pause_ms / 1000.0
+    if cancel_event is not None:
+        return cancel_event.wait(pause_s)
+    time.sleep(pause_s)
+    return False
+
+
 def process_art_for_packages(
     project_root: Path,
     resigned_packages: list[Path],
@@ -2175,17 +2241,20 @@ def process_art_for_packages(
     *,
     progress: ProgressFn | None = None,
     log_cb: LogFn | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> ArtResult:
     """Purge ou régénère le cache ART de façon atomique et sûre (repli garanti en purge_safe)."""
     t0 = time.monotonic()
     result = ArtResult(mode_used=opts.mode)
     debug_log_path = Path(tempfile.gettempdir()) / _DEBUG_LOG_NAME
+    state_lock = threading.Lock()
 
     def _log(msg: str) -> None:
-        result.logs.append(msg)
-        _append_debug_log(msg)
-        if log_cb is not None:
-            log_cb(msg)
+        with state_lock:
+            result.logs.append(msg)
+            _append_debug_log(msg)
+            if log_cb is not None:
+                log_cb(msg)
 
     def _emit(done: int, total: int, msg: str) -> None:
         if progress is not None:
@@ -2453,31 +2522,70 @@ def process_art_for_packages(
 
         consecutive_failures = 0
         circuit_tripped = False
+        is_rebuild_active = result.mode_used == "rebuild_dex2oat" and active_candidate is not None
 
-        for idx, pkg in enumerate(resigned_packages, start=1):
-            rel_pkg = pkg.relative_to(project_root).as_posix() if pkg.is_relative_to(project_root) else str(pkg)
-            old_files = find_oat_artifacts_for_package(pkg)
-            if old_files:
-                oat_roots_touched.add(pkg.parent / "oat")
-            for old_f in old_files:
-                old_f.unlink(missing_ok=True)
-                result.purged_files.append(str(old_f.relative_to(project_root)))
+        if not is_rebuild_active:
+            for idx, pkg in enumerate(resigned_packages, start=1):
+                if cancel_event is not None and cancel_event.is_set():
+                    result.cancelled = True
+                    _log(f"[ANNULÉ] Traitement interrompu avant {pkg.name} ({idx - 1}/{total}).")
+                    break
+                old_files = find_oat_artifacts_for_package(pkg)
+                if old_files:
+                    oat_roots_touched.add(pkg.parent / "oat")
+                for old_f in old_files:
+                    old_f.unlink(missing_ok=True)
+                    result.purged_files.append(str(old_f.relative_to(project_root)))
+                _emit(idx, total, f"Purge ({idx}/{total}) : {pkg.name}")
+        else:
+            assert active_candidate is not None
+            max_allowed = max(1, os.cpu_count() or 1)
+            workers = max(1, min(max_allowed, opts.workers)) if opts.workers > 0 else recommended_art_workers()
+            result.workers_used = workers
+            use_single_thread_flag = bool(workers > 1 or opts.eco_mode)
+            nice_bin = shutil.which("nice") if opts.eco_mode else None
+            pause_ms = max(0, int(opts.cool_pause_ms)) if opts.eco_mode else 0
+            _log(
+                f"[PERF] workers={workers}/{max_allowed} · filtre={opts.compiler_filter} · "
+                f"-j1={'oui' if use_single_thread_flag else 'non'} · "
+                f"eco={'oui' if opts.eco_mode else 'non'}"
+                f"{(' (nice -n 10' + (f', pause {pause_ms}ms' if pause_ms else '') + ')') if nice_bin else (f' (pause {pause_ms}ms)' if pause_ms else '')} · "
+                f"uniquement_oat={'oui' if opts.only_existing_oat else 'non'}"
+            )
 
-            if result.mode_used == "rebuild_dex2oat" and active_candidate is not None and not circuit_tripped:
+            # Pré-filtrage rapide avant le pool pour garder un décompte précis et éviter tout travail inutile
+            work_items: list[tuple[int, Path, str, list[Path]]] = []
+            for idx, pkg in enumerate(resigned_packages, start=1):
+                if cancel_event is not None and cancel_event.is_set():
+                    result.cancelled = True
+                    _log(f"[ANNULÉ] Interrompu pendant la préparation ({idx - 1}/{total}).")
+                    break
+                rel_pkg = pkg.relative_to(project_root).as_posix() if pkg.is_relative_to(project_root) else str(pkg)
+                old_files = find_oat_artifacts_for_package(pkg)
+
                 if not boot_image.is_file():
                     msg = f"boot-image absent ({boot_image}) : {pkg.name} laissé sans oat/ pour régénération au boot."
-                    result.warnings.append(msg)
+                    with state_lock:
+                        result.warnings.append(msg)
+                        result.skipped_packages += 1
                     _log(f"[SKIP] {rel_pkg} — boot-image absent")
                     _emit(idx, total, f"Ignoré ({idx}/{total}) : {pkg.name}")
                     continue
 
-                # Ne jamais recompiler un jar déjà intégré dans boot.art / BOOTCLASSPATH
                 if pkg.suffix.lower() == ".jar" and pkg.name.lower() in bcp_jar_names:
+                    with state_lock:
+                        result.skipped_packages += 1
                     _log(f"[SKIP-BCP] {rel_pkg} — inclus dans boot.art")
                     _emit(idx, total, f"BCP ({idx}/{total}) : {pkg.name}")
                     continue
 
-                # Ignorer proprement les APK/JAR sans bytecode (.dex), ex: overlays ressources
+                if opts.only_existing_oat and not old_files:
+                    with state_lock:
+                        result.skipped_packages += 1
+                    _log(f"[SKIP-NO-OAT] {rel_pkg} — aucun cache oat/ d'origine")
+                    _emit(idx, total, f"Sans oat/ ({idx}/{total}) : {pkg.name}")
+                    continue
+
                 has_dex = False
                 try:
                     with zipfile.ZipFile(pkg, "r") as zf:
@@ -2485,110 +2593,240 @@ def process_art_for_packages(
                 except (zipfile.BadZipFile, OSError):
                     has_dex = False
                 if not has_dex:
+                    with state_lock:
+                        result.skipped_packages += 1
                     _emit(idx, total, f"Sans .dex ({idx}/{total}) : {pkg.name}")
                     continue
 
-                oat_dir = pkg.parent / "oat" / env.instruction_set
-                oat_dir.mkdir(parents=True, exist_ok=True)
-                odex = oat_dir / f"{pkg.stem}.odex"
-                vdex = oat_dir / f"{pkg.stem}.vdex"
-                # Conserver les extensions .odex/.vdex/.art sur les fichiers temporaires (remplacement atomique via os.replace)
-                odex_tmp = oat_dir / f"._tmp_{pkg.stem}.odex"
-                vdex_tmp = oat_dir / f"._tmp_{pkg.stem}.vdex"
-                art_tmp = oat_dir / f"._tmp_{pkg.stem}.art"
-                art_final = oat_dir / f"{pkg.stem}.art"
-                dev_oat_loc = _compute_device_oat_location(project_root, pkg, env.instruction_set)
-                pkg_prof = pkg.with_name(f"{pkg.name}.prof")
-                has_prof = bool(opts.use_project_profiles and pkg_prof.is_file())
-                effective_filter = (
-                    opts.compiler_filter
-                    if (has_prof or opts.compiler_filter != "speed-profile")
-                    else "verify"
-                )
-                boot_img_arg = "/system/framework/boot.art" if active_sysroot is not None else str(boot_image)
-                android_root_arg = "/system" if active_sysroot is not None else str(sys_root)
+                work_items.append((idx, pkg, rel_pkg, old_files))
 
-                cmd: list[str] = []
-                if active_candidate.needs_qemu and active_candidate.qemu_bin is not None:
-                    cmd.append(str(active_candidate.qemu_bin))
-                    if active_sysroot is not None:
-                        cmd.extend(["-L", str(active_sysroot)])
-                cmd.extend([
-                    str(active_candidate.path),
-                    f"--dex-file={pkg}",
-                    f"--oat-file={odex_tmp}",
-                    f"--oat-location={dev_oat_loc}",
-                    f"--output-vdex={vdex_tmp}",
-                    f"--instruction-set={env.instruction_set}",
-                    "--instruction-set-features=default",
-                    f"--compiler-filter={effective_filter}",
-                    f"--boot-image={boot_img_arg}",
-                    f"--android-root={android_root_arg}",
-                    "--runtime-arg", "-Xms64m",
-                    "--runtime-arg", "-Xmx512m",
-                ])
-                if has_prof:
-                    cmd.append(f"--profile-file={pkg_prof}")
-                    if opts.generate_art_image:
-                        cmd.append(f"--app-image-file={art_tmp}")
-                if opts.avoid_storing_invocation:
-                    cmd.append("--avoid-storing-invocation")
-
-                pkg_t0 = time.monotonic()
-                _append_debug_log(f"[COMPILE-CMD {idx}/{total}] {' '.join(cmd)}")
-                try:
-                    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180, env=sub_env, check=False)
-                except (OSError, subprocess.TimeoutExpired) as exc:
-                    for tf in (odex_tmp, vdex_tmp, art_tmp):
-                        tf.unlink(missing_ok=True)
-                    result.failed_packages.append(rel_pkg)
-                    consecutive_failures += 1
-                    msg = f"dex2oat timeout/erreur pour {pkg.name} ({exc}) : laissé sans oat/ (repli sûr)."
-                    result.warnings.append(msg)
-                    _log(f"[FALLBACK {idx}/{total}] {rel_pkg} — {exc}")
-                    _emit(idx, total, f"Repli sûr ({idx}/{total}) : {pkg.name}")
+            if work_items and not result.cancelled:
+                effective_workers = min(workers, len(work_items))
+                result.workers_used = effective_workers
+                work_total = len(work_items)
+                done_count = 0
+                slot_pool: queue.SimpleQueue[tuple[Path | None, dict[str, str] | None]] = queue.SimpleQueue()
+                if effective_workers == 1:
+                    slot_pool.put((active_data_dir, sub_env))
+                elif active_data_dir is None:
+                    for _slot_idx in range(effective_workers):
+                        slot_pool.put((None, sub_env))
                 else:
-                    pkg_dt = round(time.monotonic() - pkg_t0, 2)
-                    ok_valid, valid_reason = _verify_art_outputs(odex_tmp, vdex_tmp)
-                    if proc.returncode != 0 or not ok_valid:
-                        for tf in (odex_tmp, vdex_tmp, art_tmp):
-                            tf.unlink(missing_ok=True)
-                        result.failed_packages.append(rel_pkg)
-                        consecutive_failures += 1
-                        err_lines = _filter_noise_lines((proc.stdout or "") + "\\n" + (proc.stderr or ""))
-                        detail_err = " | ".join(err_lines[-4:])
-                        reason = valid_reason if proc.returncode == 0 else f"code {proc.returncode}"
-                        msg = f"dex2oat a échoué pour {pkg.name} ({reason}) : laissé en purge sûre."
-                        result.warnings.append(msg)
-                        _append_debug_log(f"[COMPILE-ERR {idx}/{total}] {rel_pkg} rc={proc.returncode} {pkg_dt}s\\n{proc.stderr or ''}")
-                        _log(f"[FALLBACK {idx}/{total}] {rel_pkg} — {reason} ({pkg_dt}s){(' | ' + detail_err) if detail_err else ''}")
-                    else:
-                        consecutive_failures = 0
-                        os.replace(odex_tmp, odex)
-                        os.replace(vdex_tmp, vdex)
-                        odex_sz = odex.stat().st_size
-                        vdex_sz = vdex.stat().st_size
-                        result.rebuilt_files.append(str(odex.relative_to(project_root)))
-                        result.rebuilt_files.append(str(vdex.relative_to(project_root)))
-                        result.validated_files += 2
-                        if opts.generate_art_image and art_tmp.is_file() and art_tmp.stat().st_size > 16:
-                            os.replace(art_tmp, art_final)
-                            result.rebuilt_files.append(str(art_final.relative_to(project_root)))
-                            result.validated_files += 1
-                        else:
-                            art_tmp.unlink(missing_ok=True)
-                        _log(f"[COMPILÉ {idx}/{total}] {rel_pkg} · odex={odex_sz}o vdex={vdex_sz}o ({pkg_dt}s) OK")
-                    _emit(idx, total, f"Traitement ({idx}/{total}) : {pkg.name}")
+                    base_slot_root = active_data_dir.parent
+                    for slot_idx in range(effective_workers):
+                        slot_data = base_slot_root / f"android_data_w{slot_idx}"
+                        slot_env = _build_dex2oat_env(
+                            active_candidate.path,
+                            sys_root,
+                            extra_lib_dirs,
+                            qemu_sysroot=active_sysroot,
+                            elf_arch=active_candidate.elf_arch,
+                            android_data_dir=slot_data,
+                            bootclasspath=bcp_str,
+                        )
+                        slot_pool.put((slot_data, slot_env))
 
-                if result.validated_files == 0 and consecutive_failures >= 5:
-                    circuit_tripped = True
-                    result.mode_used = "purge_safe"
-                    warn = (
-                        "5 échecs consécutifs de dex2oat64 avec 0 fichier compilé : arrêt rapide et "
-                        "bascule en purge_safe sur le reste du projet (voir /tmp/miosign_art_debug.log)."
+                def _compile_one(item: tuple[int, Path, str, list[Path]]) -> None:
+                    nonlocal consecutive_failures, circuit_tripped, done_count
+                    orig_idx, pkg, rel_pkg, old_files = item
+
+                    if cancel_event is not None and cancel_event.is_set():
+                        with state_lock:
+                            result.cancelled = True
+                        return
+
+                    # Suppression atomique des anciens artefacts uniquement juste avant traitement
+                    with state_lock:
+                        tripped_now = circuit_tripped
+                        if old_files:
+                            oat_roots_touched.add(pkg.parent / "oat")
+                        for old_f in old_files:
+                            old_f.unlink(missing_ok=True)
+                            result.purged_files.append(str(old_f.relative_to(project_root)))
+                    if tripped_now:
+                        with state_lock:
+                            done_count += 1
+                            cur_done = done_count
+                        _emit(cur_done, work_total, f"Purge sûre ({cur_done}/{work_total}) : {pkg.name}")
+                        return
+
+                    oat_dir = pkg.parent / "oat" / env.instruction_set
+                    oat_dir.mkdir(parents=True, exist_ok=True)
+                    odex = oat_dir / f"{pkg.stem}.odex"
+                    vdex = oat_dir / f"{pkg.stem}.vdex"
+                    safe_ext = pkg.suffix.lstrip(".").lower() or "pkg"
+                    odex_tmp = oat_dir / f"._tmp_{pkg.stem}_{safe_ext}.odex"
+                    vdex_tmp = oat_dir / f"._tmp_{pkg.stem}_{safe_ext}.vdex"
+                    art_tmp = oat_dir / f"._tmp_{pkg.stem}_{safe_ext}.art"
+                    art_final = oat_dir / f"{pkg.stem}.art"
+                    dev_oat_loc = _compute_device_oat_location(project_root, pkg, env.instruction_set)
+                    pkg_prof = pkg.with_name(f"{pkg.name}.prof")
+                    has_prof = bool(opts.use_project_profiles and pkg_prof.is_file())
+                    effective_filter = (
+                        opts.compiler_filter
+                        if (has_prof or opts.compiler_filter != "speed-profile")
+                        else "verify"
                     )
-                    result.warnings.append(warn)
-                    _log(f"[FALLBACK] {warn}")
+                    boot_img_arg = "/system/framework/boot.art" if active_sysroot is not None else str(boot_image)
+                    android_root_arg = "/system" if active_sysroot is not None else str(sys_root)
+
+                    cmd: list[str] = []
+                    if nice_bin is not None:
+                        cmd.extend([nice_bin, "-n", "10"])
+                    if active_candidate.needs_qemu and active_candidate.qemu_bin is not None:
+                        cmd.append(str(active_candidate.qemu_bin))
+                        if active_sysroot is not None:
+                            cmd.extend(["-L", str(active_sysroot)])
+                    cmd.extend([
+                        str(active_candidate.path),
+                        f"--dex-file={pkg}",
+                        f"--oat-file={odex_tmp}",
+                        f"--oat-location={dev_oat_loc}",
+                        f"--output-vdex={vdex_tmp}",
+                        f"--instruction-set={env.instruction_set}",
+                        "--instruction-set-features=default",
+                        f"--compiler-filter={effective_filter}",
+                        f"--boot-image={boot_img_arg}",
+                        f"--android-root={android_root_arg}",
+                        "--runtime-arg", "-Xms64m",
+                        "--runtime-arg", "-Xmx512m",
+                    ])
+                    if use_single_thread_flag:
+                        cmd.append("-j1")
+                    if has_prof:
+                        cmd.append(f"--profile-file={pkg_prof}")
+                        if opts.generate_art_image:
+                            cmd.append(f"--app-image-file={art_tmp}")
+                    if opts.avoid_storing_invocation:
+                        cmd.append("--avoid-storing-invocation")
+
+                    _, worker_env = slot_pool.get()
+                    try:
+                        pkg_t0 = time.monotonic()
+                        with state_lock:
+                            _append_debug_log(f"[COMPILE-CMD {orig_idx}/{total}] {' '.join(cmd)}")
+                        try:
+                            proc = _run_dex2oat_interruptible(
+                                cmd,
+                                env=worker_env,
+                                timeout=180,
+                                cancel_event=cancel_event,
+                            )
+                        except (OSError, subprocess.TimeoutExpired) as exc:
+                            for tf in (odex_tmp, vdex_tmp, art_tmp):
+                                tf.unlink(missing_ok=True)
+                            with state_lock:
+                                result.failed_packages.append(rel_pkg)
+                                consecutive_failures += 1
+                                msg = f"dex2oat timeout/erreur pour {pkg.name} ({exc}) : laissé sans oat/ (repli sûr)."
+                                result.warnings.append(msg)
+                                done_count += 1
+                                cur_done = done_count
+                                should_trip = result.validated_files == 0 and consecutive_failures >= 5 and not circuit_tripped
+                                if should_trip:
+                                    circuit_tripped = True
+                                    result.mode_used = "purge_safe"
+                            _log(f"[FALLBACK {cur_done}/{work_total}] {rel_pkg} — {exc}")
+                            _emit(cur_done, work_total, f"Repli sûr ({cur_done}/{work_total}) : {pkg.name}")
+                            if should_trip:
+                                warn = (
+                                    "5 échecs consécutifs de dex2oat64 avec 0 fichier compilé : arrêt rapide et "
+                                    "bascule en purge_safe sur le reste du projet (voir /tmp/miosign_art_debug.log)."
+                                )
+                                with state_lock:
+                                    result.warnings.append(warn)
+                                _log(f"[FALLBACK] {warn}")
+                            return
+
+                        if proc is None:
+                            for tf in (odex_tmp, vdex_tmp, art_tmp):
+                                tf.unlink(missing_ok=True)
+                            with state_lock:
+                                result.cancelled = True
+                            return
+
+                        pkg_dt = round(time.monotonic() - pkg_t0, 2)
+                        ok_valid, valid_reason = _verify_art_outputs(odex_tmp, vdex_tmp)
+                        should_trip = False
+                        if proc.returncode != 0 or not ok_valid:
+                            for tf in (odex_tmp, vdex_tmp, art_tmp):
+                                tf.unlink(missing_ok=True)
+                            err_lines = _filter_noise_lines((proc.stdout or "") + "\\n" + (proc.stderr or ""))
+                            detail_err = " | ".join(err_lines[-4:])
+                            reason = valid_reason if proc.returncode == 0 else f"code {proc.returncode}"
+                            msg = f"dex2oat a échoué pour {pkg.name} ({reason}) : laissé en purge sûre."
+                            with state_lock:
+                                result.failed_packages.append(rel_pkg)
+                                consecutive_failures += 1
+                                result.warnings.append(msg)
+                                done_count += 1
+                                cur_done = done_count
+                                _append_debug_log(f"[COMPILE-ERR {cur_done}/{work_total}] {rel_pkg} rc={proc.returncode} {pkg_dt}s\\n{proc.stderr or ''}")
+                                if result.validated_files == 0 and consecutive_failures >= 5 and not circuit_tripped:
+                                    circuit_tripped = True
+                                    result.mode_used = "purge_safe"
+                                    should_trip = True
+                            _log(f"[FALLBACK {cur_done}/{work_total}] {rel_pkg} — {reason} ({pkg_dt}s){(' | ' + detail_err) if detail_err else ''}")
+                        else:
+                            os.replace(odex_tmp, odex)
+                            os.replace(vdex_tmp, vdex)
+                            odex_sz = odex.stat().st_size
+                            vdex_sz = vdex.stat().st_size
+                            rebuilt_local = [
+                                str(odex.relative_to(project_root)),
+                                str(vdex.relative_to(project_root)),
+                            ]
+                            validated_add = 2
+                            if opts.generate_art_image and art_tmp.is_file() and art_tmp.stat().st_size > 16:
+                                os.replace(art_tmp, art_final)
+                                rebuilt_local.append(str(art_final.relative_to(project_root)))
+                                validated_add += 1
+                            else:
+                                art_tmp.unlink(missing_ok=True)
+                            with state_lock:
+                                consecutive_failures = 0
+                                result.rebuilt_files.extend(rebuilt_local)
+                                result.validated_files += validated_add
+                                done_count += 1
+                                cur_done = done_count
+                            _log(f"[COMPILÉ {cur_done}/{work_total}] {rel_pkg} · odex={odex_sz}o vdex={vdex_sz}o ({pkg_dt}s) OK")
+
+                        _emit(cur_done, work_total, f"Traitement ({cur_done}/{work_total}) : {pkg.name}")
+
+                        if should_trip:
+                            warn = (
+                                "5 échecs consécutifs de dex2oat64 avec 0 fichier compilé : arrêt rapide et "
+                                "bascule en purge_safe sur le reste du projet (voir /tmp/miosign_art_debug.log)."
+                            )
+                            with state_lock:
+                                result.warnings.append(warn)
+                            _log(f"[FALLBACK] {warn}")
+                    finally:
+                        slot_pool.put((_, worker_env))
+
+                    if pause_ms > 0:
+                        if _pause_interruptible(pause_ms, cancel_event):
+                            with state_lock:
+                                result.cancelled = True
+
+                if effective_workers == 1:
+                    for item in work_items:
+                        if cancel_event is not None and cancel_event.is_set():
+                            result.cancelled = True
+                            break
+                        _compile_one(item)
+                else:
+                    with ThreadPoolExecutor(max_workers=effective_workers) as pool:
+                        futures = [pool.submit(_compile_one, item) for item in work_items]
+                        for fut in as_completed(futures):
+                            fut.result()
+                            if cancel_event is not None and cancel_event.is_set():
+                                result.cancelled = True
+                                for pending in futures:
+                                    pending.cancel()
+
+                if result.cancelled:
+                    _log(f"[ANNULÉ] Compilation interrompue proprement ({done_count}/{work_total} traité(s)).")
     finally:
         if temp_apex_ctx is not None:
             temp_apex_ctx.cleanup()
@@ -2625,6 +2863,7 @@ def run_art_maintenance(
     backup: bool = True,
     progress: ProgressFn | None = None,
     log_cb: LogFn | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> ArtResult:
     """Travaille directement sur place dans le projet cible (miroir ou projet sélectionné)."""
     from src.core.mio_sync import detect_mio_partitions, detect_partition_fs_type, synchronize_partition
@@ -2641,9 +2880,20 @@ def run_art_maintenance(
         avoid_storing_invocation=opts.avoid_storing_invocation,
         use_project_profiles=opts.use_project_profiles,
         host_art_dir=opts.host_art_dir,
+        workers=opts.workers,
+        eco_mode=opts.eco_mode,
+        only_existing_oat=opts.only_existing_oat,
+        cool_pause_ms=opts.cool_pause_ms,
     )
     pkgs = collect_project_packages(project_root, partitions)
-    res = process_art_for_packages(project_root, pkgs, effective_opts, progress=progress, log_cb=log_cb)
+    res = process_art_for_packages(
+        project_root,
+        pkgs,
+        effective_opts,
+        progress=progress,
+        log_cb=log_cb,
+        cancel_event=cancel_event,
+    )
 
     if action == "purge":
         # Purge aussi les résidus oat/ orphelins qui ne correspondent plus à un APK/JAR présent
@@ -2732,6 +2982,7 @@ class RoleKeyPair:
 class MacRuleIndex:
     sig_to_role: dict[str, str] = field(default_factory=dict)
     sha256_to_role: dict[str, str] = field(default_factory=dict)
+    sha256_to_sig: dict[str, str] = field(default_factory=dict)
     pkg_to_role: dict[str, str] = field(default_factory=dict)
 
 
@@ -2850,6 +3101,7 @@ def build_mac_rule_index(mac_files: list[Path]) -> MacRuleIndex:
                     sha = _der_hex_to_sha256(sig)
                     if sha:
                         rules.sha256_to_role[sha] = top_role
+                        rules.sha256_to_sig[sha] = sig
 
             for pkg_el in signer.findall("package"):
                 pname = pkg_el.get("name", "").strip()
@@ -3080,19 +3332,31 @@ def run_preflight_guard(
 }
 
 export function buildMacPermissionsPy(): string {
-  return `"""Mise à jour sécurisée de TOUS les mac_permissions.xml (defusedxml, multi-partitions & SAR)."""
+  return `"""Mise à jour sécurisée de TOUS les mac_permissions.xml (defusedxml, multi-partitions, SAR & conservation ciblée par paquet)."""
 
 from __future__ import annotations
 
+import html
 import os
 import re
+import shutil
+import subprocess
+import tempfile
+import zipfile
 from pathlib import Path
 
 from defusedxml import ElementTree as SafeET
 
+from src.core.manifest_inspector import inspect_apk_manifest
 from src.core.mio_sync import resolve_partition_root
+from src.core.signer import SignConfig, extract_primary_cert_identity, extract_v1_cert_der_hex, has_existing_signature
 
 SIG_ATTR_RE = re.compile(r'(signature\\s*=\\s*["\\'])([0-9a-fA-F]+)(["\\'])')
+SIGNER_BLOCK_RE = re.compile(r"<signer\\b[^>]*>.*?</signer>", re.DOTALL)
+
+
+def _xml_attr(value: str) -> str:
+    return html.escape(value, quote=True)
 
 
 def find_all_mac_permissions(project_root: Path, partitions: list[str]) -> list[Path]:
@@ -3114,32 +3378,343 @@ def find_all_mac_permissions(project_root: Path, partitions: list[str]) -> list[
     return found
 
 
-def update_mac_permissions_signatures(
+def _extract_apex_apks_readonly(apex_path: Path, out_dir: Path) -> tuple[list[Path], bool]:
+    """Extrait les APK contenus dans un .apex/.capex en lecture seule. Retourne (apks, extracted_ok)."""
+    if not apex_path.is_file() or not zipfile.is_zipfile(apex_path):
+        return [], False
+    with tempfile.TemporaryDirectory(prefix="miosign_apex_mac_") as ztmp:
+        ztmp_path = Path(ztmp)
+        payload_img: Path | None = None
+        outer_apex: Path | None = None
+        try:
+            with zipfile.ZipFile(apex_path, "r") as zf:
+                names = set(zf.namelist())
+                if "apex_payload.img" in names:
+                    zf.extract("apex_payload.img", ztmp_path)
+                    payload_img = ztmp_path / "apex_payload.img"
+                elif "original_apex" in names:
+                    zf.extract("original_apex", ztmp_path)
+                    outer_apex = ztmp_path / "original_apex"
+            if payload_img is None and outer_apex is not None and zipfile.is_zipfile(outer_apex):
+                with zipfile.ZipFile(outer_apex, "r") as zf2:
+                    if "apex_payload.img" in zf2.namelist():
+                        zf2.extract("apex_payload.img", ztmp_path)
+                        payload_img = ztmp_path / "apex_payload.img"
+        except (OSError, zipfile.BadZipFile):
+            return [], False
+
+        if payload_img is None or not payload_img.is_file():
+            return [], False
+
+        out_dir.mkdir(parents=True, exist_ok=True)
+        extracted = False
+
+        # 1. 7z / 7zz (extrait ext4 sans root)
+        seven_z = shutil.which("7z") or shutil.which("7zz")
+        if seven_z:
+            try:
+                proc = subprocess.run(
+                    [seven_z, "x", "-y", f"-o{out_dir}", str(payload_img), "priv-app/*", "app/*", "overlay/*"],
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                    check=False,
+                )
+                if proc.returncode == 0:
+                    extracted = True
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+
+        # 2. debugfs (ext4 sans montage root)
+        if not extracted:
+            debugfs = shutil.which("debugfs")
+            if not debugfs:
+                for cand in (Path("/sbin/debugfs"), Path("/usr/sbin/debugfs")):
+                    if cand.is_file() and os.access(cand, os.X_OK):
+                        debugfs = str(cand)
+                        break
+            if debugfs:
+                try:
+                    proc = subprocess.run(
+                        [debugfs, "-R", f"rdump / {out_dir}", str(payload_img)],
+                        capture_output=True,
+                        text=True,
+                        timeout=60,
+                        check=False,
+                    )
+                    if proc.returncode == 0:
+                        extracted = True
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+
+        # 3. extract.erofs (APEX au format EROFS)
+        if not extracted:
+            extract_erofs = shutil.which("extract.erofs")
+            if extract_erofs:
+                try:
+                    proc = subprocess.run(
+                        [extract_erofs, "-i", str(payload_img), "-x", "-o", str(out_dir)],
+                        capture_output=True,
+                        text=True,
+                        timeout=60,
+                        check=False,
+                    )
+                    if proc.returncode == 0:
+                        extracted = True
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+
+        if not extracted:
+            return [], False
+
+        apks = sorted(p for p in out_dir.rglob("*.apk") if p.is_file() and not p.is_symlink())
+        return apks, True
+
+
+def scan_preserved_apk_identities(
+    project_root: Path,
+    partitions: list[str],
+    preserved_nodes: list,
+    mac_rules,
+    sign_cfg: SignConfig | None = None,
+) -> tuple[dict[str, list[dict[str, str]]], list[str]]:
+    """Recense les APK intacts (OEM + internes APEX/CAPEX) dont la signature figure dans mac_permissions.xml.
+
+    Retourne (preserved_by_sig, warnings) où preserved_by_sig[old_der_hex] = [{"package": ..., "source": ...}, ...].
+    """
+    sig_set = {k.lower().strip() for k in mac_rules.sig_to_role.keys()}
+    sha_to_sig = {k.lower().strip(): v.lower().strip() for k, v in getattr(mac_rules, "sha256_to_sig", {}).items()}
+    collected: dict[str, dict[str, str]] = {}
+    warnings: list[str] = []
+
+    def _record(old_sig: str | None, sha_list: list[str], pkg_name: str, source_label: str) -> None:
+        if not pkg_name:
+            return
+        matched_sig: str | None = None
+        if old_sig and old_sig.lower().strip() in sig_set:
+            matched_sig = old_sig.lower().strip()
+        else:
+            for sha in sha_list:
+                cand = sha_to_sig.get(sha.lower().strip())
+                if cand and cand in sig_set:
+                    matched_sig = cand
+                    break
+        if matched_sig:
+            collected.setdefault(matched_sig, {})[pkg_name] = source_label
+
+    # 1. APK OEM / système conservés intacts (non re-signés)
+    for node in preserved_nodes:
+        if getattr(node, "is_jar", False) or not getattr(node, "is_signed", False):
+            continue
+        pkg_name = getattr(getattr(node, "manifest", None), "package_name", "") or ""
+        _record(
+            getattr(node, "old_der_hex", None),
+            list(getattr(node, "old_sha256_list", ()) or ()),
+            pkg_name,
+            getattr(node, "rel_path", "oem"),
+        )
+
+    # 2. APK embarqués dans les .apex / .capex (lecture seule stricte)
+    apex_files: list[Path] = []
+    seen_apex: set[Path] = set()
+    for part in partitions:
+        roots = [project_root / part / "apex"]
+        if part == "system":
+            roots.insert(0, resolve_partition_root(project_root, "system") / "apex")
+        for apex_dir in roots:
+            if not apex_dir.is_dir():
+                continue
+            for item in sorted(apex_dir.iterdir()):
+                if item.is_symlink() or not item.is_file():
+                    continue
+                if item.suffix.lower() in (".apex", ".capex"):
+                    res = item.resolve()
+                    if res not in seen_apex:
+                        seen_apex.add(res)
+                        apex_files.append(item)
+
+    unreadable_apex: list[str] = []
+    for apex_path in apex_files:
+        with tempfile.TemporaryDirectory(prefix="miosign_apex_scan_") as tmp_dir:
+            apks, ok = _extract_apex_apks_readonly(apex_path, Path(tmp_dir))
+            if not ok:
+                unreadable_apex.append(apex_path.name)
+                continue
+            rel_apex = apex_path.relative_to(project_root).as_posix()
+            for apk in apks:
+                if not has_existing_signature(apk):
+                    continue
+                old_hex: str | None = None
+                sha_list: list[str] = []
+                try:
+                    old_hex = extract_v1_cert_der_hex(apk)
+                except Exception:
+                    old_hex = None
+                if old_hex is None and sign_cfg is not None:
+                    try:
+                        old_hex, sha_list, _schemes = extract_primary_cert_identity(sign_cfg, apk)
+                    except Exception:
+                        sha_list = []
+                elif old_hex is None:
+                    sha_list = []
+                else:
+                    try:
+                        from cryptography import x509
+                        from cryptography.hazmat.primitives import hashes
+                        cert = x509.load_der_x509_certificate(bytes.fromhex(old_hex))
+                        sha_list = [cert.fingerprint(hashes.SHA256()).hex()]
+                    except Exception:
+                        sha_list = []
+                pkg_name = inspect_apk_manifest(apk).package_name
+                if pkg_name:
+                    _record(old_hex, sha_list, pkg_name, rel_apex)
+
+    if unreadable_apex:
+        sample = ", ".join(unreadable_apex[:5])
+        warnings.append(
+            f"{len(unreadable_apex)} APEX/CAPEX non inspecté(s) ({sample}) : vérifie la présence de 7z, debugfs ou extract.erofs."
+        )
+
+    preserved_by_sig: dict[str, list[dict[str, str]]] = {}
+    for sig_hex, pkg_map in sorted(collected.items()):
+        preserved_by_sig[sig_hex] = [
+            {"package": pkg, "source": src} for pkg, src in sorted(pkg_map.items())
+        ]
+    return preserved_by_sig, warnings
+
+
+def update_mac_permissions_detailed(
     xml_files: list[Path],
     cert_hex_map: dict[str, str],
     *,
+    preserved_by_sig: dict[str, list[dict[str, str]]] | None = None,
     dry_run: bool = False,
-) -> dict[str, int]:
-    """Remplace les attributs signature="<OLD_HEX>" par "<NEW_HEX>" en préservant les commentaires et le formatage."""
+) -> tuple[dict[str, int], list[dict[str, str]]]:
+    """Met à jour mac_permissions.xml en donnant priorité absolue aux nouvelles clés MioSign.
+
+    Si un certificat d'origine reste utilisé par un module intact (ex: APEX com.android.mediaprovider.capex),
+    l'ancienne clé n'est JAMAIS laissée ouverte globalement : elle est restreinte au(x) seul(s) nom(s) de paquet
+    exact(s) via <signer signature="OLD"><package name="..."><seinfo value="..."/></package></signer>.
+    """
     normalized_map = {k.lower().strip(): v.lower().strip() for k, v in cert_hex_map.items()}
+    norm_preserved: dict[str, dict[str, str]] = {}
+    if preserved_by_sig:
+        for sig_k, items in preserved_by_sig.items():
+            sk = sig_k.lower().strip()
+            bucket = norm_preserved.setdefault(sk, {})
+            for entry in items:
+                pkg = str(entry.get("package", "")).strip()
+                src = str(entry.get("source", "")).strip()
+                if pkg:
+                    bucket[pkg] = src
+
     updates: dict[str, int] = {}
+    retained_rules: list[dict[str, str]] = []
 
     for xml_path in xml_files:
-        # Validation structurelle préalable anti-XXE
-        SafeET.parse(xml_path)
+        # Validation structurelle préalable anti-XXE et repérage des règles déjà restreintes (idempotence)
+        parsed_root = SafeET.parse(xml_path).getroot()
+        existing_scoped_pairs: set[tuple[str, str]] = set()
+        for s_el in parsed_root.findall(".//signer"):
+            s_top = s_el.get("signature", "").lower().strip()
+            s_has_global_seinfo = s_el.find("seinfo") is not None
+            if s_top and not s_has_global_seinfo:
+                for p_el in s_el.findall("package"):
+                    pname = p_el.get("name", "").strip()
+                    if pname:
+                        existing_scoped_pairs.add((s_top, pname))
+
         raw_text = xml_path.read_text(encoding="utf-8")
         count = 0
 
-        def _replace(match: re.Match[str]) -> str:
+        def _rewrite_signer(block_match: re.Match[str]) -> str:
             nonlocal count
-            prefix, sig_val, suffix = match.group(1), match.group(2).lower(), match.group(3)
-            new_sig = normalized_map.get(sig_val)
-            if new_sig and new_sig != sig_val:
-                count += 1
-                return f"{prefix}{new_sig}{suffix}"
-            return match.group(0)
+            block_text = block_match.group(0)
+            try:
+                signer_el = SafeET.fromstring(block_text.encode("utf-8"))
+            except Exception:
+                return block_text
 
-        new_text = SIG_ATTR_RE.sub(_replace, raw_text)
+            sigs_in_block: list[str] = []
+            top_sig = signer_el.get("signature", "").lower().strip()
+            if top_sig:
+                sigs_in_block.append(top_sig)
+            for cert_el in signer_el.findall("cert"):
+                csig = cert_el.get("signature", "").lower().strip()
+                if csig and csig not in sigs_in_block:
+                    sigs_in_block.append(csig)
+
+            matched_olds = [s for s in sigs_in_block if s in normalized_map and normalized_map[s] != s]
+            if not matched_olds:
+                return block_text
+
+            seinfo_el = signer_el.find("seinfo")
+            top_role = (seinfo_el.get("value", "") if seinfo_el is not None else "").strip()
+            pkg_roles: dict[str, str] = {}
+            for pkg_el in signer_el.findall("package"):
+                pname = pkg_el.get("name", "").strip()
+                pse = pkg_el.find("seinfo")
+                prole = (pse.get("value", "") if pse is not None else top_role).strip()
+                if pname and prole:
+                    pkg_roles[pname] = prole
+
+            # Idempotence : si ce bloc est déjà un bloc restreint réservé aux paquets intacts (APEX/OEM), ne pas le réécrire
+            if not top_role and pkg_roles and top_sig and top_sig in norm_preserved:
+                if all(p in norm_preserved[top_sig] for p in pkg_roles):
+                    return block_text
+
+            # 1. Bloc principal : la NOUVELLE clé MioSign remplace l'ancienne (règle globale pour ROM & futures MAJ APK)
+            def _replace_attr(attr_match: re.Match[str]) -> str:
+                nonlocal count
+                prefix, sig_val, suffix = attr_match.group(1), attr_match.group(2).lower(), attr_match.group(3)
+                new_sig = normalized_map.get(sig_val)
+                if new_sig and new_sig != sig_val:
+                    count += 1
+                    return f"{prefix}{new_sig}{suffix}"
+                return attr_match.group(0)
+
+            new_block = SIG_ATTR_RE.sub(_replace_attr, block_text)
+
+            # 2. Bloc(s) restreint(s) : uniquement pour les paquets intacts (APEX/OEM) utilisant encore l'ancienne clé
+
+            scoped_blocks: list[str] = []
+            for old_sig in matched_olds:
+                pres_map = norm_preserved.get(old_sig)
+                if not pres_map:
+                    continue
+                kept_items: list[tuple[str, str, str]] = []
+                for pname, src_label in sorted(pres_map.items()):
+                    if (old_sig, pname) in existing_scoped_pairs:
+                        continue
+                    role_val = pkg_roles.get(pname) or top_role
+                    if not role_val:
+                        continue
+                    kept_items.append((pname, role_val, src_label))
+                    existing_scoped_pairs.add((old_sig, pname))
+                if not kept_items:
+                    continue
+                inner = "".join(
+                    f'<package name="{_xml_attr(pname)}"><seinfo value="{_xml_attr(role_val)}"/></package>'
+                    for pname, role_val, _src in kept_items
+                )
+                scoped_blocks.append(f'<signer signature="{old_sig}">{inner}</signer>')
+                for pname, role_val, src_label in kept_items:
+                    retained_rules.append(
+                        {
+                            "role": role_val,
+                            "package": pname,
+                            "source": src_label,
+                            "old_sig": old_sig[:12],
+                            "xml": xml_path.name,
+                        }
+                    )
+
+            if not scoped_blocks:
+                return new_block
+            sep = "\\n  " if "\\n" in block_text else ""
+            return new_block + sep + sep.join(scoped_blocks)
+
+        new_text = SIGNER_BLOCK_RE.sub(_rewrite_signer, raw_text)
         updates[str(xml_path)] = count
         if count > 0 and not dry_run:
             # Re-validation XML avant écriture atomique
@@ -3148,6 +3723,23 @@ def update_mac_permissions_signatures(
             tmp.write_text(new_text, encoding="utf-8")
             os.replace(tmp, xml_path)
 
+    return updates, retained_rules
+
+
+def update_mac_permissions_signatures(
+    xml_files: list[Path],
+    cert_hex_map: dict[str, str],
+    *,
+    preserved_by_sig: dict[str, list[dict[str, str]]] | None = None,
+    dry_run: bool = False,
+) -> dict[str, int]:
+    """Compatibilité simple : retourne uniquement le nombre d'empreintes remplacées par fichier."""
+    updates, _retained = update_mac_permissions_detailed(
+        xml_files,
+        cert_hex_map,
+        preserved_by_sig=preserved_by_sig,
+        dry_run=dry_run,
+    )
     return updates
 `;
 }
@@ -3158,7 +3750,10 @@ export function buildPipelinePy(): string {
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import tempfile
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, field
@@ -3167,8 +3762,12 @@ from typing import Callable
 
 from src.core.art_cache import ArtOptions, discover_art_environment, process_art_for_packages
 from src.core.bootloop_guard import run_preflight_guard
-from src.core.keystore import generate_full_keyset
-from src.core.mac_permissions import find_all_mac_permissions, update_mac_permissions_signatures
+from src.core.keystore import generate_full_keyset, inspect_key_bundle
+from src.core.mac_permissions import (
+    find_all_mac_permissions,
+    scan_preserved_apk_identities,
+    update_mac_permissions_detailed,
+)
 from src.core.manifest_inspector import ManifestInfo, inspect_apk_manifest
 from src.core.mio_sync import (
     create_mio_mirror,
@@ -3185,6 +3784,7 @@ from src.core.signer import (
     sign_package_atomic,
 )
 from src.core.trust_chain import (
+    TRUST_ROLES,
     PackageNode,
     build_mac_rule_index,
     build_trust_graph,
@@ -3221,10 +3821,14 @@ class PipelineSummary:
     broken_sig_perm_links: list[str] = field(default_factory=list)
     symlinks_verified: int = 0
     mac_updates: dict[str, int] = field(default_factory=dict)
+    retained_mac_rules: list[dict[str, str]] = field(default_factory=list)
     otacerts_updated: list[str] = field(default_factory=list)
+    resigned_list_path: str = ""
     art_mode_used: str = ""
     art_purged: int = 0
     art_rebuilt: int = 0
+    art_skipped: int = 0
+    art_cancelled: bool = False
     warnings: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
@@ -3304,6 +3908,7 @@ def run_full_pipeline(
     verbose_oem: bool = False,
     log: LogFn = print,
     progress: ProgressFn | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> PipelineSummary:
     t_start = time.monotonic()
 
@@ -3510,29 +4115,87 @@ def run_full_pipeline(
                         _emit_progress(pct, 100, f"Signature {completed}/{total_sign}", summary)
 
         resigned = [n.path for n in to_sign]
+        preserved_nodes = [
+            n for n in graph.nodes
+            if not (n.is_jar and not n.is_signed) and n.resolved_role is None
+        ]
 
-        log("[ÉTAPE 5/6] Mise à jour SELinux mac_permissions.xml & otacerts.zip…")
+        if not dry_run:
+            cfg_dir = target_root / "config"
+            cfg_dir.mkdir(parents=True, exist_ok=True)
+            resigned_file = cfg_dir / "miosign_resigned_packages.json"
+            rel_resigned = [
+                n.path.relative_to(target_root).as_posix() for n in to_sign
+            ]
+            resigned_file.write_text(
+                json.dumps(rel_resigned, indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            summary.resigned_list_path = str(resigned_file)
+            log(f"[LISTE] {len(rel_resigned)} paquet(s) resigné(s) enregistré(s) dans {resigned_file}")
+
+        log("[ÉTAPE 5/6] Mise à jour SELinux mac_permissions.xml (clés globales MioSign + APEX ciblés) & otacerts.zip…")
         _emit_progress(84, 100, "Mise à jour SELinux / OTA", summary)
         for old_sig, role in mac_rules.sig_to_role.items():
             if role in role_keys:
                 cert_map[old_sig] = role_keys[role].cert_der_hex
-        summary.mac_updates = update_mac_permissions_signatures(mac_files, cert_map, dry_run=dry_run)
+
+        preserved_by_sig, apex_scan_warnings = scan_preserved_apk_identities(
+            target_root, partitions, preserved_nodes, mac_rules, sign_cfg
+        )
+        for aw in apex_scan_warnings:
+            summary.warnings.append(f"[APEX-MAC] {aw}")
+            log(f"[ALERTE] {aw}")
+
+        summary.mac_updates, summary.retained_mac_rules = update_mac_permissions_detailed(
+            mac_files,
+            cert_map,
+            preserved_by_sig=preserved_by_sig,
+            dry_run=dry_run,
+        )
         total_mac_repl = sum(summary.mac_updates.values())
-        log(f"[SELINUX] {len(summary.mac_updates)} fichier(s) mac_permissions.xml · {total_mac_repl} empreinte(s) remplacée(s)")
+        log(
+            f"[SELINUX] {len(summary.mac_updates)} fichier(s) mac_permissions.xml · "
+            f"{total_mac_repl} empreinte(s) remplacée(s) · {len(summary.retained_mac_rules)} exception(s) ciblée(s)"
+        )
+        for rule in summary.retained_mac_rules:
+            log(
+                f"[SELINUX-SCOPED] {rule['role']} <- {rule['package']} "
+                f"(source={rule['source']}, clé origine={rule['old_sig']}…)"
+            )
+        if not summary.retained_mac_rules:
+            log("[SELINUX] Aucune clé d'origine conservée : 100% des rôles basculés sur tes clés MioSign.")
 
         summary.otacerts_updated = update_otacerts_zip(target_root, role_keys["releasekey"].cert_pem, dry_run=dry_run)
         if summary.otacerts_updated:
             log(f"[OTA] otacerts.zip mis à jour : {', '.join(summary.otacerts_updated)}")
 
     log("[ÉTAPE 6/6] Maintenance du cache ART & synchronisation Mio-Kitchen…")
-    _emit_progress(92, 100, "Cache ART & Sync Mio-Kitchen", summary)
+    _emit_progress(88, 100, "Cache ART & Sync Mio-Kitchen", summary)
     if not dry_run:
-        art_res = process_art_for_packages(target_root, resigned, art_opts)
+        def _art_prog(done: int, total: int, msg: str) -> None:
+            pct = 88 + int((done / max(1, total)) * 11)
+            _emit_progress(min(99, pct), 100, f"ART : {msg}", summary)
+
+        art_res = process_art_for_packages(
+            target_root,
+            resigned,
+            art_opts,
+            progress=_art_prog,
+            log_cb=log,
+            cancel_event=cancel_event,
+        )
         summary.art_mode_used = art_res.mode_used
         summary.art_purged = len(art_res.purged_files)
         summary.art_rebuilt = len(art_res.rebuilt_files)
+        summary.art_skipped = art_res.skipped_packages
+        summary.art_cancelled = art_res.cancelled
         summary.warnings.extend(art_res.warnings)
-        log(f"[ART] mode={art_res.mode_used} · purgés={summary.art_purged} · recompilés={summary.art_rebuilt}")
+        log(
+            f"[ART] mode={art_res.mode_used} · workers={art_res.workers_used} · "
+            f"purgés={summary.art_purged} · recompilés={summary.art_rebuilt} · "
+            f"ignorés={summary.art_skipped}{' · ANNULÉ' if art_res.cancelled else ''}"
+        )
         for w in art_res.warnings:
             log(f"[ALERTE] ART : {w}")
     else:
@@ -3577,6 +4240,163 @@ def run_full_pipeline(
     )
     _emit_progress(100, 100, "Terminé" if not summary.errors else "Terminé avec erreurs", summary)
     return summary
+
+
+_SHARED_UID_TO_ROLE = {
+    "android.uid.system": "platform",
+    "android.uid.shared": "shared",
+    "android.media": "media",
+    "android.uid.networkstack": "networkstack",
+    "android.uid.bluetooth": "bluetooth",
+    "android.uid.nfc": "nfc",
+    "android.uid.sdk_sandbox": "sdk_sandbox",
+}
+
+
+def detect_role_for_single_apk(
+    apk_path: Path,
+    keys_source: Path,
+    sign_cfg: SignConfig,
+    *,
+    project_root: Path | None = None,
+) -> dict:
+    """Identifie automatiquement quel rôle/clé d'un fichier .key doit signer cet APK individuel."""
+    if not apk_path.is_file():
+        raise FileNotFoundError(f"APK introuvable : {apk_path}")
+    if apk_path.suffix.lower() in (".apex", ".capex"):
+        raise ValueError("Refus de signer un fichier .apex/.capex avec apksigner (risque de bootloop apexd).")
+
+    bundle = inspect_key_bundle(keys_source) if keys_source.is_file() else None
+    key_mode = str(bundle.get("mode", "role_set")) if bundle else "role_set"
+    bundle_keys = bundle.get("keys", {}) if bundle else {}
+
+    old_hex: str | None = None
+    sha_list: list[str] = []
+    schemes: list[str] = []
+    if has_existing_signature(apk_path):
+        old_hex, sha_list, schemes = extract_primary_cert_identity(sign_cfg, apk_path)
+    manifest = inspect_apk_manifest(apk_path)
+
+    detected_role: str | None = None
+    reason = ""
+
+    # 1. Correspondance directe avec le trousseau .key (idéal pour les futures mises à jour d'un APK déjà signé)
+    if bundle_keys:
+        if key_mode == "single":
+            detected_role = "releasekey"
+            reason = "Trousseau en mode clé unique (tous les rôles partagent la même clé)"
+        else:
+            norm_old = (old_hex or "").lower().strip()
+            norm_shas = {s.lower().strip() for s in sha_list}
+            for role in TRUST_ROLES:
+                entry = bundle_keys.get(role) or {}
+                b_der = str(entry.get("certDerHex", "")).lower().strip()
+                b_sha = str(entry.get("sha256", "")).lower().strip()
+                if (norm_old and b_der and norm_old == b_der) or (b_sha and b_sha in norm_shas):
+                    detected_role = role
+                    reason = f"L'APK est déjà signé avec la clé « {role} » de ce fichier .key"
+                    break
+
+    # 2. Correspondance via les mac_permissions.xml du projet ROM (si fourni)
+    if detected_role is None and project_root is not None and project_root.is_dir():
+        try:
+            parts = detect_mio_partitions(project_root)
+            mac_files = find_all_mac_permissions(project_root, parts)
+        except FileNotFoundError:
+            mac_files = []
+        if mac_files:
+            rules = build_mac_rule_index(mac_files)
+            norm_old = (old_hex or "").lower().strip()
+            if norm_old and norm_old in rules.sig_to_role:
+                detected_role = rules.sig_to_role[norm_old]
+                reason = f"Correspondance certificat dans mac_permissions.xml ({detected_role})"
+            if detected_role is None:
+                for sha in sha_list:
+                    r = rules.sha256_to_role.get(sha.lower().strip())
+                    if r:
+                        detected_role = r
+                        reason = f"Correspondance SHA-256 dans mac_permissions.xml ({detected_role})"
+                        break
+            if detected_role is None and manifest.package_name and manifest.package_name in rules.pkg_to_role:
+                detected_role = rules.pkg_to_role[manifest.package_name]
+                reason = f"Correspondance règle <package> pour {manifest.package_name}"
+
+    # 3. Heuristique sharedUserId standard Android
+    if detected_role is None and manifest.shared_user_id in _SHARED_UID_TO_ROLE:
+        detected_role = _SHARED_UID_TO_ROLE[manifest.shared_user_id]
+        reason = f"Détecté via sharedUserId={manifest.shared_user_id}"
+
+    # 4. Repli sûr : releasekey
+    if detected_role is None:
+        detected_role = "releasekey"
+        reason = "Aucune correspondance système détectée — clé par défaut : releasekey (modifiable)"
+
+    target_sha = str((bundle_keys.get(detected_role) or {}).get("sha256", ""))
+    return {
+        "apk_path": str(apk_path),
+        "package_name": manifest.package_name,
+        "shared_user_id": manifest.shared_user_id,
+        "apk_schemes": schemes,
+        "apk_sha256": sha_list[0] if sha_list else "",
+        "detected_role": detected_role,
+        "reason": reason,
+        "key_mode": key_mode,
+        "target_key_sha256": target_sha,
+        "available_roles": list(TRUST_ROLES),
+    }
+
+
+def sign_single_apk_with_bundle(
+    apk_path: Path,
+    keys_source: Path,
+    out_path: Path,
+    sign_cfg: SignConfig,
+    *,
+    role: str | None = None,
+    project_root: Path | None = None,
+) -> dict:
+    """Signe un APK individuel avec la clé adaptée depuis un fichier .key (ou dossier de clés)."""
+    info = detect_role_for_single_apk(apk_path, keys_source, sign_cfg, project_root=project_root)
+    chosen_role = (role or "").strip().lower()
+    if not chosen_role or chosen_role == "auto":
+        chosen_role = info["detected_role"]
+        reason = info["reason"]
+    else:
+        if chosen_role not in TRUST_ROLES:
+            raise ValueError(f"Rôle invalide : {chosen_role}")
+        reason = f"Rôle forcé manuellement : {chosen_role}"
+
+    tool_issues = probe_signing_tools(sign_cfg)
+    if tool_issues:
+        raise RuntimeError("; ".join(tool_issues))
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    if out_path.resolve() != apk_path.resolve():
+        shutil.copy2(apk_path, out_path)
+
+    with tempfile.TemporaryDirectory(prefix="miosign_single_key_") as key_tmp:
+        role_keys = load_role_keyset(
+            keys_source,
+            preserve_per_role=(info["key_mode"] != "single"),
+            extract_dir=Path(key_tmp),
+        )
+        pair = role_keys[chosen_role]
+        sr = sign_package_atomic(sign_cfg, out_path, pair.cert_pem, pair.key_pk8, is_jar=False)
+        from src.core.signer import read_pem_cert_sha256_hex
+        cert_sha = read_pem_cert_sha256_hex(pair.cert_pem)
+
+    return {
+        "output_path": str(out_path),
+        "package_name": info["package_name"],
+        "role": chosen_role,
+        "reason": reason,
+        "cert_sha256": cert_sha,
+        "schemes": list(sr.schemes),
+        "used_16k": sr.used_16k,
+        "size_before": sr.size_before,
+        "size_after": sr.size_after,
+        "elapsed_ms": sr.elapsed_ms,
+    }
 `;
 }
 
@@ -3804,7 +4624,12 @@ from src.core.art_cache import ArtOptions, discover_art_environment, run_art_mai
 from src.core.keystore import generate_full_keyset, generate_key_bundle, inspect_key_bundle
 from src.core.mac_permissions import find_all_mac_permissions
 from src.core.mio_sync import assemble_hybrid_mio_project, detect_mio_partitions, synchronize_partition
-from src.core.pipeline import run_full_pipeline, scan_trust_graph
+from src.core.pipeline import (
+    detect_role_for_single_apk,
+    run_full_pipeline,
+    scan_trust_graph,
+    sign_single_apk_with_bundle,
+)
 from src.core.signer import SignConfig
 
 DEFAULT_BASE = Path("/opt/rom-resigner")
@@ -3909,6 +4734,14 @@ def main() -> int:
 
     p_kbi = sub.add_parser("inspect-key", help="Inspecte un fichier .key sans mot de passe")
     p_kbi.add_argument("key_file", type=Path)
+
+    p_sapk = sub.add_parser("sign-apk", help="Signe un APK individuel avec auto-détection du rôle depuis un .key")
+    p_sapk.add_argument("apk", type=Path)
+    p_sapk.add_argument("--key-file", type=Path, required=True, help="Fichier .key sans mot de passe")
+    p_sapk.add_argument("--out", type=Path, default=None, help="APK de sortie (défaut : <nom>_signed.apk)")
+    p_sapk.add_argument("--role", type=str, default="auto", help="auto ou un rôle précis (platform, media, releasekey...)")
+    p_sapk.add_argument("--project", type=Path, default=None, help="Projet ROM optionnel pour consulter mac_permissions.xml")
+    p_sapk.add_argument("--detect-only", action="store_true", help="Afficher uniquement la clé détectée sans signer")
 
     p_art = sub.add_parser("art", help="Maintenance ART sur place (purge ou régénération dex2oat)")
     p_art.add_argument("project", type=Path)
@@ -4033,6 +4866,31 @@ def main() -> int:
             print(f"  - {role}: sha256={entry.get('sha256', '')[:24]}...")
         return 0
 
+    if args.command == "sign-apk":
+        sign_cfg = _build_sign_cfg(cfg_data)
+        if args.detect_only:
+            info = detect_role_for_single_apk(args.apk, args.key_file, sign_cfg, project_root=args.project)
+            print(f"Paquet={info['package_name'] or '?'} · sharedUserId={info['shared_user_id'] or '-'}")
+            print(f"Rôle détecté : {info['detected_role']} ({info['reason']})")
+            print(f"SHA-256 clé cible : {info['target_key_sha256']}")
+            return 0
+        out_apk = args.out or args.apk.with_name(f"{args.apk.stem}_signed.apk")
+        res = sign_single_apk_with_bundle(
+            args.apk,
+            args.key_file,
+            out_apk,
+            sign_cfg,
+            role=args.role,
+            project_root=args.project,
+        )
+        print(
+            f"Signé : {res['output_path']} · rôle={res['role']} · {'/'.join(res['schemes'])} · "
+            f"{'16Ko' if res['used_16k'] else '4Ko'} · {res['elapsed_ms']} ms"
+        )
+        print(f"Raison : {res['reason']}")
+        print(f"SHA-256 : {res['cert_sha256']}")
+        return 0
+
     if args.command == "art":
         action = "purge" if args.mode == "purge_safe" else "rebuild"
         res = run_art_maintenance(
@@ -4091,6 +4949,7 @@ from __future__ import annotations
 import html
 import os
 import sys
+import threading
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QThread, QUrl, Signal
@@ -4120,11 +4979,23 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from src.core.art_cache import ArtOptions, discover_art_environment, run_art_maintenance
+from src.core.art_cache import (
+    ArtOptions,
+    discover_art_environment,
+    recommended_art_workers,
+    run_art_maintenance,
+)
 from src.core.keystore import generate_key_bundle, inspect_key_bundle
+from src.core.mac_permissions import scan_preserved_apk_identities
 from src.core.mio_sync import detect_mio_partitions, detect_partition_fs_type
-from src.core.pipeline import run_full_pipeline, scan_trust_graph
+from src.core.pipeline import (
+    detect_role_for_single_apk,
+    run_full_pipeline,
+    scan_trust_graph,
+    sign_single_apk_with_bundle,
+)
 from src.core.signer import SignConfig
+from src.core.trust_chain import TRUST_ROLES
 
 DEFAULT_BASE = Path("/opt/rom-resigner")
 
@@ -4370,11 +5241,24 @@ class VerifyWorker(QThread):
 
     def run(self) -> None:
         try:
-            parts, macs, _rules, graph, apex_count = scan_trust_graph(
+            sign_cfg = _default_sign_cfg(workers=4, page_align_16k=True)
+            parts, macs, rules, graph, apex_count = scan_trust_graph(
                 self.project_root,
-                _default_sign_cfg(workers=4, page_align_16k=True),
+                sign_cfg,
                 keep_oem_untouched=self.keep_oem,
             )
+            preserved_nodes = [
+                n for n in graph.nodes
+                if not (n.is_jar and not n.is_signed) and n.resolved_role is None
+            ]
+            preserved_by_sig, apex_warnings = scan_preserved_apk_identities(
+                self.project_root, parts, preserved_nodes, rules, sign_cfg
+            )
+            retained_preview: list[str] = []
+            for sig_hex, items in preserved_by_sig.items():
+                role = rules.sig_to_role.get(sig_hex, "?")
+                for item in items:
+                    retained_preview.append(f"{role} <- {item['package']} ({item['source']})")
             payload = {
                 "partitions": parts,
                 "mac_files": [str(p.relative_to(self.project_root)) for p in macs],
@@ -4383,6 +5267,8 @@ class VerifyWorker(QThread):
                 "shared_uid_groups": {k: len(v) for k, v in graph.shared_uid_groups.items()},
                 "split_shared_uids": list(graph.split_shared_uids),
                 "broken_sig_perm_links": list(graph.broken_sig_perm_links),
+                "retained_preview": retained_preview,
+                "apex_warnings": apex_warnings,
                 "nodes_total": len(graph.nodes),
             }
             self.done.emit(True, payload, "")
@@ -4457,6 +5343,10 @@ class PipelineWorker(QThread):
         self.workers = workers
         self.dry_run = dry_run
         self.verbose_oem = verbose_oem
+        self._cancel_event = threading.Event()
+
+    def request_cancel(self) -> None:
+        self._cancel_event.set()
 
     def run(self) -> None:
         try:
@@ -4464,7 +5354,7 @@ class PipelineWorker(QThread):
                 self.project,
                 self.keys_source,
                 _default_sign_cfg(workers=self.workers, page_align_16k=self.page_align_16k),
-                ArtOptions(mode=self.art_mode),
+                ArtOptions(mode=self.art_mode, eco_mode=True),
                 output_mode=self.output_mode,
                 output_project=self.output_project,
                 preserve_per_role=self.preserve_per_role,
@@ -4474,6 +5364,7 @@ class PipelineWorker(QThread):
                 verbose_oem=self.verbose_oem,
                 log=self.log_line.emit,
                 progress=self.progress_update.emit,
+                cancel_event=self._cancel_event,
             )
             if summary.errors:
                 head = "\\n".join(summary.errors[:6])
@@ -4481,14 +5372,62 @@ class PipelineWorker(QThread):
                     head += f"\\n… (+{len(summary.errors) - 6} autre(s) erreur(s) dans le journal)"
                 self.done.emit(False, head, summary.working_project)
             else:
+                extra = f" · ART annulé" if summary.art_cancelled else ""
                 msg = (
                     f"Terminé ({'Simulation' if self.dry_run else summary.output_mode}) en {summary.elapsed_sec}s : "
                     f"{summary.signed_count} signé(s) · {summary.skipped_oem_count} OEM/GMS · "
-                    f"symlinks={summary.symlinks_verified} · ART={summary.art_mode_used}"
+                    f"exceptions SELinux={len(summary.retained_mac_rules)} · "
+                    f"symlinks={summary.symlinks_verified} · ART={summary.art_mode_used}{extra}"
                 )
                 self.done.emit(True, msg, summary.working_project)
         except Exception as exc:
             self.done.emit(False, str(exc), "")
+
+
+class SingleApkWorker(QThread):
+    done = Signal(bool, object, str)
+
+    def __init__(
+        self,
+        action: str,
+        apk_path: Path,
+        keys_source: Path,
+        *,
+        out_path: Path | None = None,
+        role: str = "auto",
+        project_root: Path | None = None,
+        page_align_16k: bool = True,
+    ) -> None:
+        super().__init__()
+        self.action = action
+        self.apk_path = apk_path
+        self.keys_source = keys_source
+        self.out_path = out_path
+        self.role = role
+        self.project_root = project_root
+        self.page_align_16k = page_align_16k
+
+    def run(self) -> None:
+        try:
+            cfg = _default_sign_cfg(workers=1, page_align_16k=self.page_align_16k)
+            if self.action == "detect":
+                info = detect_role_for_single_apk(
+                    self.apk_path, self.keys_source, cfg, project_root=self.project_root
+                )
+                self.done.emit(True, {"kind": "detect", "data": info}, "")
+            else:
+                assert self.out_path is not None
+                res = sign_single_apk_with_bundle(
+                    self.apk_path,
+                    self.keys_source,
+                    self.out_path,
+                    cfg,
+                    role=self.role,
+                    project_root=self.project_root,
+                )
+                self.done.emit(True, {"kind": "sign", "data": res}, "")
+        except Exception as exc:
+            self.done.emit(False, {}, str(exc))
 
 
 class ArtWorker(QThread):
@@ -4502,16 +5441,35 @@ class ArtWorker(QThread):
         action: str,
         include_boot: bool,
         custom_dex2oat: str = "",
+        *,
+        workers: int = 0,
+        compiler_filter: str = "speed-profile",
+        eco_mode: bool = True,
+        only_existing_oat: bool = False,
     ) -> None:
         super().__init__()
         self.project_root = project_root
         self.action = action
         self.include_boot = include_boot
         self.custom_dex2oat = custom_dex2oat.strip()
+        self.workers = workers
+        self.compiler_filter = compiler_filter
+        self.eco_mode = eco_mode
+        self.only_existing_oat = only_existing_oat
+        self._cancel_event = threading.Event()
+
+    def request_cancel(self) -> None:
+        self._cancel_event.set()
 
     def run(self) -> None:
         try:
-            opts = ArtOptions(mode="purge_safe" if self.action == "purge" else "rebuild_dex2oat")
+            opts = ArtOptions(
+                mode="purge_safe" if self.action == "purge" else "rebuild_dex2oat",
+                compiler_filter=self.compiler_filter,
+                workers=self.workers,
+                eco_mode=self.eco_mode,
+                only_existing_oat=self.only_existing_oat,
+            )
             if self.custom_dex2oat:
                 opts.host_art_dir = Path(self.custom_dex2oat)
             if self.action == "scan":
@@ -4527,6 +5485,7 @@ class ArtWorker(QThread):
                     backup=True,
                     progress=lambda d, t, m: self.progress.emit(d, t, m),
                     log_cb=lambda line: self.log_line.emit(line),
+                    cancel_event=self._cancel_event,
                 )
                 self.done.emit(True, {"kind": self.action, "res": res}, "")
         except Exception as exc:
@@ -4549,7 +5508,7 @@ class MioSignWindow(QMainWindow):
         root_lay.setContentsMargins(0, 0, 0, 0)
         root_lay.setSpacing(0)
 
-        # Barre latérale (4 onglets : Accueil, Key Maker, Signer, Cache ART)
+        # Barre latérale (5 onglets : Accueil, Key Maker, Signer, APK seul, Cache ART)
         sidebar = QFrame()
         sidebar.setObjectName("sidebar")
         sidebar.setFixedWidth(210)
@@ -4568,7 +5527,7 @@ class MioSignWindow(QMainWindow):
         self.nav_group = QButtonGroup(self)
         self.nav_group.setExclusive(True)
         self.nav_buttons: list[QPushButton] = []
-        for idx, label in enumerate(("Accueil", "Key Maker", "Signer", "Cache ART")):
+        for idx, label in enumerate(("Accueil", "Key Maker", "Signer", "APK seul", "Cache ART")):
             btn = QPushButton(label)
             btn.setObjectName("navBtn")
             btn.setCheckable(True)
@@ -4616,6 +5575,7 @@ class MioSignWindow(QMainWindow):
         self.stack.addWidget(self._build_home_page())
         self.stack.addWidget(self._build_keymaker_page())
         self.stack.addWidget(self._build_signer_page())
+        self.stack.addWidget(self._build_single_apk_page())
         self.stack.addWidget(self._build_art_page())
         right_lay.addWidget(self.stack, 1)
 
@@ -4627,6 +5587,11 @@ class MioSignWindow(QMainWindow):
         self.breadcrumb.setText(f"MioSign  /  {label}")
         if idx == 2:
             self._refresh_signer_header()
+        elif idx == 3:
+            if self._last_bundle_path and not self.single_key_edit.text().strip():
+                self.single_key_edit.setText(self._last_bundle_path)
+            if self._active_project is not None and not self.single_proj_edit.text().strip():
+                self.single_proj_edit.setText(str(self._active_project))
 
     def _set_busy(self, busy: bool) -> None:
         self.busy_bar.setVisible(busy)
@@ -4638,11 +5603,19 @@ class MioSignWindow(QMainWindow):
             self.btn_open_key,
             self.btn_dry_run,
             self.btn_sign_run,
+            self.btn_single_detect,
+            self.btn_single_sign,
             self.btn_art_scan,
             self.btn_art_purge,
             self.btn_art_rebuild,
+            self.art_workers,
+            self.art_filter_combo,
+            self.art_eco_mode,
+            self.art_only_existing_oat,
         ):
             btn.setEnabled(not busy)
+        self.btn_sign_cancel.setEnabled(busy and isinstance(self._active_worker, PipelineWorker))
+        self.btn_art_cancel.setEnabled(busy and isinstance(self._active_worker, ArtWorker))
 
     # ------------------------------------------------------------------ ACCUEIL
     def _build_home_page(self) -> QWidget:
@@ -4786,6 +5759,10 @@ class MioSignWindow(QMainWindow):
             entries.append(("ALERTE conflit UID", str(conflict)))
         for link in data.get("broken_sig_perm_links", [])[:10]:
             entries.append(("ALERTE permission signature", str(link)))
+        for ret in data.get("retained_preview", []):
+            entries.append(("SELinux ciblé (APEX/OEM)", str(ret)))
+        for aw in data.get("apex_warnings", []):
+            entries.append(("INFO inspection APEX", str(aw)))
         self.verify_table.setRowCount(len(entries))
         for i, (k, v) in enumerate(entries):
             self.verify_table.setItem(i, 0, QTableWidgetItem(k))
@@ -4864,6 +5841,8 @@ class MioSignWindow(QMainWindow):
     def _display_bundle(self, path_str: str, bundle: dict) -> None:
         self._last_bundle_path = path_str
         self.sign_key_edit.setText(path_str)
+        if hasattr(self, "single_key_edit"):
+            self.single_key_edit.setText(path_str)
         self.km_status.setText(
             f"{path_str}  ·  mode={bundle.get('mode')}  ·  algo={bundle.get('algorithm')}  ·  CN={bundle.get('subjectCn')}"
         )
@@ -4987,6 +5966,9 @@ class MioSignWindow(QMainWindow):
         self.btn_sign_run = QPushButton("Signer le projet")
         self.btn_sign_run.setObjectName("primaryBtn")
         self.btn_sign_run.clicked.connect(lambda: self._start_pipeline(dry_run=False))
+        self.btn_sign_cancel = QPushButton("Annuler")
+        self.btn_sign_cancel.setEnabled(False)
+        self.btn_sign_cancel.clicked.connect(self._cancel_pipeline)
         self.btn_open_mirror = QPushButton("Ouvrir dossier cible")
         self.btn_open_mirror.setEnabled(False)
         self.btn_open_mirror.clicked.connect(self._open_target_folder)
@@ -4996,6 +5978,7 @@ class MioSignWindow(QMainWindow):
         self.btn_export_log.clicked.connect(self._export_sign_log)
         act_row.addWidget(self.btn_dry_run)
         act_row.addWidget(self.btn_sign_run)
+        act_row.addWidget(self.btn_sign_cancel)
         act_row.addStretch(1)
         act_row.addWidget(self.btn_open_mirror)
         act_row.addWidget(self.btn_copy_log)
@@ -5150,11 +6133,19 @@ class MioSignWindow(QMainWindow):
         worker.done.connect(self._on_pipeline_done)
         worker.start()
 
+    def _cancel_pipeline(self) -> None:
+        if isinstance(self._active_worker, PipelineWorker):
+            self._active_worker.request_cancel()
+            self.btn_sign_cancel.setEnabled(False)
+            self._append_sign_log("[ANNULATION] Arrêt propre demandé…")
+
     def _on_pipeline_done(self, ok: bool, msg: str, working_project: str) -> None:
         self._set_busy(False)
         if working_project:
             self._last_target_dir = working_project
             self.art_proj_edit.setText(working_project)
+            if hasattr(self, "single_proj_edit"):
+                self.single_proj_edit.setText(working_project)
             self.btn_open_mirror.setEnabled(Path(working_project).is_dir())
         if ok:
             self._append_sign_log(f"[OK] {msg}")
@@ -5162,6 +6153,176 @@ class MioSignWindow(QMainWindow):
         else:
             self._append_sign_log(f"[ERREUR] {msg}")
             QMessageBox.warning(self, "Exécution stoppée", msg)
+
+    # ------------------------------------------------------------------ APK SEUL
+    def _build_single_apk_page(self) -> QWidget:
+        page = QWidget()
+        page.setObjectName("contentArea")
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(24, 22, 24, 22)
+        lay.setSpacing(16)
+
+        title = QLabel("Signer un APK individuel")
+        title.setObjectName("pageTitle")
+        lay.addWidget(title)
+        desc = QLabel(
+            "Signe ou met à jour un seul APK avec ton fichier .key. "
+            "MioSign détecte automatiquement le bon rôle (clé déjà utilisée, mac_permissions.xml ou sharedUserId)."
+        )
+        desc.setObjectName("muted")
+        desc.setWordWrap(True)
+        lay.addWidget(desc)
+
+        card, c_lay = _make_card()
+        form = QFormLayout()
+        form.setSpacing(10)
+
+        apk_row = QHBoxLayout()
+        self.single_apk_edit = QLineEdit()
+        self.single_apk_edit.setPlaceholderText("/chemin/vers/app.apk")
+        btn_apk = QPushButton("Parcourir APK…")
+        btn_apk.clicked.connect(self._browse_single_apk)
+        apk_row.addWidget(self.single_apk_edit, 1)
+        apk_row.addWidget(btn_apk)
+        form.addRow("APK source :", apk_row)
+
+        key_row = QHBoxLayout()
+        self.single_key_edit = QLineEdit()
+        self.single_key_edit.setPlaceholderText("/chemin/vers/cles.key")
+        btn_key = QPushButton("Parcourir .key…")
+        btn_key.clicked.connect(self._browse_single_key)
+        key_row.addWidget(self.single_key_edit, 1)
+        key_row.addWidget(btn_key)
+        form.addRow("Fichier .key :", key_row)
+
+        proj_row = QHBoxLayout()
+        self.single_proj_edit = QLineEdit()
+        self.single_proj_edit.setPlaceholderText("Optionnel : projet Mio-Kitchen pour lire mac_permissions.xml")
+        btn_proj = QPushButton("Dossier ROM…")
+        btn_proj.clicked.connect(self._browse_single_project)
+        proj_row.addWidget(self.single_proj_edit, 1)
+        proj_row.addWidget(btn_proj)
+        form.addRow("Projet ROM :", proj_row)
+
+        out_row = QHBoxLayout()
+        self.single_out_edit = QLineEdit()
+        self.single_out_edit.setPlaceholderText("Laisser vide pour créer <nom>_signed.apk à côté de la source")
+        btn_out = QPushButton("Enregistrer sous…")
+        btn_out.clicked.connect(self._browse_single_out)
+        out_row.addWidget(self.single_out_edit, 1)
+        out_row.addWidget(btn_out)
+        form.addRow("APK de sortie :", out_row)
+
+        self.single_role_combo = QComboBox()
+        self.single_role_combo.addItem("Auto-détection (recommandé)", "auto")
+        for role in TRUST_ROLES:
+            self.single_role_combo.addItem(f"Forcer : {role}", role)
+        form.addRow("Clé / rôle :", self.single_role_combo)
+
+        self.single_align_16k = QCheckBox("Alignement 16 Ko (Android 15/16+)")
+        self.single_align_16k.setChecked(True)
+        form.addRow("Options :", self.single_align_16k)
+        c_lay.addLayout(form)
+
+        act_row = QHBoxLayout()
+        self.btn_single_detect = QPushButton("Analyser la clé")
+        self.btn_single_detect.clicked.connect(lambda: self._start_single_apk("detect"))
+        self.btn_single_sign = QPushButton("Signer cet APK")
+        self.btn_single_sign.setObjectName("primaryBtn")
+        self.btn_single_sign.clicked.connect(lambda: self._start_single_apk("sign"))
+        act_row.addWidget(self.btn_single_detect)
+        act_row.addWidget(self.btn_single_sign)
+        act_row.addStretch(1)
+        c_lay.addLayout(act_row)
+        lay.addWidget(card)
+
+        self.single_log = QTextEdit()
+        self.single_log.setObjectName("logBox")
+        self.single_log.setReadOnly(True)
+        self.single_log.setPlaceholderText("Clique sur « Analyser la clé » ou « Signer cet APK ».")
+        lay.addWidget(self.single_log, 1)
+        return page
+
+    def _browse_single_apk(self) -> None:
+        p, _ = QFileDialog.getOpenFileName(self, "Choisir un APK", "", "Applications Android (*.apk)")
+        if p:
+            self.single_apk_edit.setText(p)
+            src = Path(p)
+            self.single_out_edit.setText(str(src.with_name(f"{src.stem}_signed.apk")))
+
+    def _browse_single_key(self) -> None:
+        p, _ = QFileDialog.getOpenFileName(self, "Choisir un fichier .key", "", "Clé MioSign (*.key)")
+        if p:
+            self.single_key_edit.setText(p)
+
+    def _browse_single_project(self) -> None:
+        d = QFileDialog.getExistingDirectory(self, "Projet Mio-Kitchen (optionnel)")
+        if d:
+            self.single_proj_edit.setText(d)
+
+    def _browse_single_out(self) -> None:
+        p, _ = QFileDialog.getSaveFileName(self, "APK signé de sortie", self.single_out_edit.text(), "APK (*.apk)")
+        if p:
+            self.single_out_edit.setText(p if p.endswith(".apk") else f"{p}.apk")
+
+    def _start_single_apk(self, action: str) -> None:
+        raw_apk = self.single_apk_edit.text().strip()
+        raw_key = self.single_key_edit.text().strip()
+        if not raw_apk or not Path(raw_apk).is_file():
+            QMessageBox.warning(self, "APK manquant", "Sélectionne un fichier .apk valide.")
+            return
+        if not raw_key or not Path(raw_key).is_file():
+            QMessageBox.warning(self, "Fichier .key manquant", "Sélectionne un fichier .key valide.")
+            return
+        apk_path = Path(raw_apk)
+        raw_out = self.single_out_edit.text().strip()
+        out_path = Path(raw_out) if raw_out else apk_path.with_name(f"{apk_path.stem}_signed.apk")
+        proj_root = _valid_dir(self.single_proj_edit.text())
+
+        self._set_busy(True)
+        worker = SingleApkWorker(
+            action,
+            apk_path,
+            Path(raw_key),
+            out_path=out_path,
+            role=str(self.single_role_combo.currentData() or "auto"),
+            project_root=proj_root,
+            page_align_16k=self.single_align_16k.isChecked(),
+        )
+        self._active_worker = worker
+        worker.done.connect(self._on_single_apk_done)
+        worker.start()
+
+    def _on_single_apk_done(self, ok: bool, payload: dict, err: str) -> None:
+        self._set_busy(False)
+        if not ok:
+            self.single_log.append(f"[ERREUR] {err}")
+            QMessageBox.warning(self, "Erreur APK individuel", err)
+            return
+        data = payload.get("data", {})
+        if payload.get("kind") == "detect":
+            self.single_log.append(
+                f"[ANALYSE] paquet={data.get('package_name') or '?'} · "
+                f"sharedUserId={data.get('shared_user_id') or '-'} · "
+                f"schémas={'/'.join(data.get('apk_schemes', [])) or 'aucun'}"
+            )
+            self.single_log.append(
+                f"[CLÉ DÉTECTÉE] rôle={data.get('detected_role')} · {data.get('reason')}"
+            )
+            self.single_log.append(f"  SHA-256 clé cible : {data.get('target_key_sha256')}")
+        else:
+            self.single_log.append(
+                f"[SIGNÉ] {data.get('output_path')} · rôle={data.get('role')} · "
+                f"{'/'.join(data.get('schemes', []))} · {'16Ko' if data.get('used_16k') else '4Ko'} · "
+                f"{data.get('elapsed_ms')} ms"
+            )
+            self.single_log.append(f"  Raison : {data.get('reason')}")
+            self.single_log.append(f"  SHA-256 : {data.get('cert_sha256')}")
+            QMessageBox.information(
+                self,
+                "APK signé",
+                f"APK signé avec le rôle « {data.get('role')} » :\\n{data.get('output_path')}",
+            )
 
     # ------------------------------------------------------------------ CACHE ART
     def _build_art_page(self) -> QWidget:
@@ -5206,6 +6367,32 @@ class MioSignWindow(QMainWindow):
         d2o_row.addWidget(btn_d2o)
         cp_lay.addLayout(d2o_row)
 
+        perf_row = QHBoxLayout()
+        perf_row.addWidget(QLabel("Parallélisme (anti-chauffe) :"))
+        self.art_workers = QSpinBox()
+        self.art_workers.setRange(1, max(2, os.cpu_count() or 2))
+        self.art_workers.setValue(recommended_art_workers())
+        self.art_workers.setToolTip(
+            "Recommandé : ~50 % des cœurs (max 4). Chaque worker utilise -j1 pour éviter la surchauffe CPU."
+        )
+        perf_row.addWidget(self.art_workers)
+        perf_row.addSpacing(12)
+        perf_row.addWidget(QLabel("Filtre :"))
+        self.art_filter_combo = QComboBox()
+        self.art_filter_combo.addItem("speed-profile (recommandé)", "speed-profile")
+        self.art_filter_combo.addItem("verify (ultra-rapide / frais)", "verify")
+        perf_row.addWidget(self.art_filter_combo)
+        perf_row.addSpacing(12)
+        self.art_eco_mode = QCheckBox("Mode éco (nice -n 10 + pause 200 ms)")
+        self.art_eco_mode.setChecked(True)
+        perf_row.addWidget(self.art_eco_mode)
+        perf_row.addStretch(1)
+        cp_lay.addLayout(perf_row)
+
+        self.art_only_existing_oat = QCheckBox("Uniquement les paquets ayant déjà un cache oat/ (plus rapide)")
+        self.art_only_existing_oat.setChecked(False)
+        cp_lay.addWidget(self.art_only_existing_oat)
+
         act_row = QHBoxLayout()
         self.btn_art_purge = QPushButton("Supprimer les caches ART")
         self.btn_art_purge.setObjectName("dangerBtn")
@@ -5213,12 +6400,16 @@ class MioSignWindow(QMainWindow):
         self.btn_art_rebuild = QPushButton("Régénérer via dex2oat")
         self.btn_art_rebuild.setObjectName("primaryBtn")
         self.btn_art_rebuild.clicked.connect(lambda: self._start_art("rebuild"))
+        self.btn_art_cancel = QPushButton("Annuler")
+        self.btn_art_cancel.setEnabled(False)
+        self.btn_art_cancel.clicked.connect(self._cancel_art)
         self.btn_art_copy = QPushButton("Copier log")
         self.btn_art_copy.clicked.connect(lambda: QApplication.clipboard().setText(self.art_log.toPlainText()))
         self.btn_art_export = QPushButton("Exporter .log")
         self.btn_art_export.clicked.connect(self._export_art_log)
         act_row.addWidget(self.btn_art_purge)
         act_row.addWidget(self.btn_art_rebuild)
+        act_row.addWidget(self.btn_art_cancel)
         act_row.addStretch(1)
         act_row.addWidget(self.btn_art_copy)
         act_row.addWidget(self.btn_art_export)
@@ -5266,18 +6457,34 @@ class MioSignWindow(QMainWindow):
         if proj is None:
             QMessageBox.warning(self, "Dossier introuvable", "Sélectionne un projet Mio-Kitchen valide pour Cache ART.")
             return
-        self._set_busy(True)
         self._art_streamed = action != "scan"
         self.art_progress.setValue(0)
         self.art_progress.setFormat("Analyse en cours…" if action == "scan" else "Traitement ART en cours…")
         if action == "rebuild":
             self._append_art_log(f"--- Démarrage régénération ART ({proj.name}) ---")
-        worker = ArtWorker(proj, action, self.art_include_boot.isChecked(), self.art_dex2oat_edit.text())
+        worker = ArtWorker(
+            proj,
+            action,
+            self.art_include_boot.isChecked(),
+            self.art_dex2oat_edit.text(),
+            workers=int(self.art_workers.value()),
+            compiler_filter=str(self.art_filter_combo.currentData() or "speed-profile"),
+            eco_mode=self.art_eco_mode.isChecked(),
+            only_existing_oat=self.art_only_existing_oat.isChecked(),
+        )
         self._active_worker = worker
+        self._set_busy(True)
         worker.progress.connect(self._on_art_progress)
         worker.log_line.connect(self._append_art_log)
         worker.done.connect(self._on_art_done)
         worker.start()
+
+    def _cancel_art(self) -> None:
+        if isinstance(self._active_worker, ArtWorker):
+            self._active_worker.request_cancel()
+            self.btn_art_cancel.setEnabled(False)
+            self.art_progress.setFormat("Annulation en cours…")
+            self._append_art_log("[ANNULATION] Arrêt propre demandé…")
 
     def _on_art_progress(self, done: int, total: int, message: str) -> None:
         pct = int((done / max(total, 1)) * 100)
@@ -5309,14 +6516,18 @@ class MioSignWindow(QMainWindow):
                 self._append_art_log("  [DETECT] Aucun dex2oat ni conteneur ART trouvé.")
         else:
             res = payload["res"]
-            self.art_progress.setValue(100)
-            self.art_progress.setFormat(
-                f"Terminé ({res.execution_mode}) — {res.elapsed_sec}s"
-            )
+            if res.cancelled:
+                self.art_progress.setFormat(f"Annulé — {res.elapsed_sec}s")
+            else:
+                self.art_progress.setValue(100)
+                self.art_progress.setFormat(
+                    f"Terminé ({res.execution_mode}, w={res.workers_used}) — {res.elapsed_sec}s"
+                )
             self._append_art_log(
                 f"[{str(kind).upper()}] mode={res.mode_used} ({res.execution_mode}) · "
-                f"purgés={len(res.purged_files)} · compilés={len(res.rebuilt_files)} · "
-                f"vérifiés={res.validated_files} · replis={len(res.failed_packages)} · {res.elapsed_sec}s"
+                f"workers={res.workers_used} · purgés={len(res.purged_files)} · compilés={len(res.rebuilt_files)} · "
+                f"ignorés={res.skipped_packages} · vérifiés={res.validated_files} · "
+                f"replis={len(res.failed_packages)}{' · ANNULÉ' if res.cancelled else ''} · {res.elapsed_sec}s"
             )
             if not getattr(self, "_art_streamed", False):
                 for line in res.logs:
@@ -5890,6 +7101,202 @@ def test_qemu_sysroot_links_android_linker64_and_apexes(tmp_path: Path) -> None:
     assert chosen == boot_arm64
     dev_loc = _compute_device_oat_location(tmp_path, tmp_path / "system" / "system" / "app" / "Demo" / "Demo.apk", "arm64")
     assert dev_loc == "/system/app/Demo/oat/arm64/Demo.odex"
+
+
+def test_parallel_art_anti_heat_and_cancel(tmp_path: Path) -> None:
+    import threading
+    import zipfile
+
+    from src.core.art_cache import process_art_for_packages, recommended_art_workers
+
+    assert recommended_art_workers(1) == 1
+    assert recommended_art_workers(2) == 1
+    assert recommended_art_workers(4) == 2
+    assert recommended_art_workers(6) == 3
+    assert recommended_art_workers(8) == 4
+    assert recommended_art_workers(16) == 4
+
+    sys_root = tmp_path / "system" / "system"
+    boot_art = sys_root / "framework" / "arm64" / "boot.art"
+    boot_art.parent.mkdir(parents=True, exist_ok=True)
+    boot_art.write_bytes(b"boot")
+
+    def _make_apk(name: str, with_oat: bool) -> Path:
+        apk = sys_root / "app" / name / f"{name}.apk"
+        apk.parent.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(apk, "w") as zf:
+            zf.writestr("classes.dex", b"dex\\n039\\x00" + b"\\x00" * 16)
+        if with_oat:
+            oat = apk.parent / "oat" / "arm64"
+            oat.mkdir(parents=True, exist_ok=True)
+            (oat / f"{name}.odex").write_bytes(b"old-odex")
+            (oat / f"{name}.vdex").write_bytes(b"old-vdex")
+        return apk
+
+    apk_a = _make_apk("AppA", with_oat=True)
+    apk_b = _make_apk("AppB", with_oat=True)
+    apk_c = _make_apk("AppC", with_oat=False)
+
+    # Faux dex2oat x86_64/natif en Python qui vérifie -j1 et produit .odex/.vdex valides
+    args_log = tmp_path / "args.log"
+    fake_d2o = tmp_path / "dex2oat64"
+    fake_d2o.write_text(
+        "#!/usr/bin/env python3\\n"
+        "import os, sys\\n"
+        "from pathlib import Path\\n"
+        f"log_p = Path({repr(str(args_log))})\\n"
+        "with log_p.open('a', encoding='utf-8') as f:\\n"
+        "    f.write(' '.join(sys.argv[1:]) + ' | DATA=' + os.environ.get('ANDROID_DATA', '') + '\\\\n')\\n"
+        "if len(sys.argv) > 1 and sys.argv[1] == '--help':\\n"
+        "    sys.stderr.write('dex2oat usage\\\\n')\\n"
+        "    raise SystemExit(0)\\n"
+        "oat = vdex = ''\\n"
+        "for a in sys.argv[1:]:\\n"
+        "    if a.startswith('--oat-file='): oat = a.split('=', 1)[1]\\n"
+        "    elif a.startswith('--output-vdex='): vdex = a.split('=', 1)[1]\\n"
+        "if oat: Path(oat).write_bytes(b'\\\\x7fELF' + b'0' * 128)\\n"
+        "if vdex: Path(vdex).write_bytes(b'vdex' + b'0' * 128)\\n",
+        encoding="utf-8",
+    )
+    fake_d2o.chmod(0o755)
+
+    # Note: fake_d2o est un script (non-ELF), testons la logique d'annulation + only_existing_oat via monkeypatch
+    import src.core.art_cache as ac
+
+    orig_inspect = ac.inspect_elf_arch
+    try:
+        ac.inspect_elf_arch = lambda p: ac._host_arch() if p == fake_d2o else orig_inspect(p)
+        res = process_art_for_packages(
+            tmp_path,
+            [apk_a, apk_b, apk_c],
+            ArtOptions(
+                mode="rebuild_dex2oat",
+                host_art_dir=tmp_path,
+                workers=2,
+                eco_mode=True,
+                only_existing_oat=True,
+                cool_pause_ms=0,
+            ),
+        )
+    finally:
+        ac.inspect_elf_arch = orig_inspect
+
+    assert res.skipped_packages == 1, f"Expected AppC skipped (no oat/), got {res.skipped_packages}"
+    assert res.validated_files == 4, f"Expected 2 odex + 2 vdex rebuilt, got {res.validated_files} ({res.warnings})"
+    assert res.workers_used == 2
+    assert (apk_a.parent / "oat" / "arm64" / "AppA.odex").is_file()
+    assert (apk_b.parent / "oat" / "arm64" / "AppB.odex").is_file()
+    assert not (apk_c.parent / "oat" / "arm64" / "AppC.odex").exists()
+    logged = args_log.read_text(encoding="utf-8")
+    assert "-j1" in logged, f"Expected -j1 anti-heat flag in args: {logged}"
+
+    # Vérifier l'annulation propre
+    cancel = threading.Event()
+    cancel.set()
+    res_cancel = process_art_for_packages(
+        tmp_path,
+        [apk_a, apk_b],
+        ArtOptions(mode="purge_safe"),
+        cancel_event=cancel,
+    )
+    assert res_cancel.cancelled is True
+    assert len(res_cancel.purged_files) == 0
+
+
+def test_mac_permissions_scopes_preserved_apex_and_replaces_unused(tmp_path: Path) -> None:
+    from src.core.mac_permissions import update_mac_permissions_detailed
+
+    mac = tmp_path / "plat_mac_permissions.xml"
+    mac.write_text(
+        '<?xml version="1.0" encoding="utf-8"?>\\n'
+        '<policy><!-- keep header -->\\n'
+        '  <signer signature="aa11"><seinfo value="platform"/></signer>\\n'
+        '  <signer signature="bb22"><seinfo value="media"/></signer>\\n'
+        '  <signer><cert signature="cc33"/><package name="com.demo.shared"><seinfo value="shared"/></package></signer>\\n'
+        '</policy>\\n',
+        encoding="utf-8",
+    )
+
+    updates, retained = update_mac_permissions_detailed(
+        [mac],
+        {"aa11": "1111", "bb22": "2222", "cc33": "3333"},
+        preserved_by_sig={
+            "bb22": [{"package": "com.android.providers.media.module", "source": "system/apex/com.android.mediaprovider.capex"}],
+        },
+        dry_run=False,
+    )
+    text = mac.read_text(encoding="utf-8")
+    assert updates[str(mac)] == 3
+    assert "<!-- keep header -->" in text
+    # Nouvelles clés MioSign présentes en règle globale
+    assert '<signer signature="1111"><seinfo value="platform"/></signer>' in text
+    assert '<signer signature="2222"><seinfo value="media"/></signer>' in text
+    # Ancienne clé platform (non utilisée) complètement supprimée
+    assert 'signature="aa11"' not in text
+    # Ancienne clé media restreinte EXCLUSIVEMENT au paquet APEX intact (pas de <seinfo> global)
+    assert '<signer signature="bb22"><package name="com.android.providers.media.module"><seinfo value="media"/></package></signer>' in text
+    assert '<signer signature="bb22"><seinfo value="media"/></signer>' not in text
+    assert len(retained) == 1
+    assert retained[0]["package"] == "com.android.providers.media.module"
+    assert retained[0]["role"] == "media"
+
+    # Idempotence : un second passage sur le même fichier ne duplique pas l'exception ciblée
+    _u2, retained2 = update_mac_permissions_detailed(
+        [mac],
+        {"bb22": "4444"},
+        preserved_by_sig={
+            "bb22": [{"package": "com.android.providers.media.module", "source": "system/apex/com.android.mediaprovider.capex"}],
+        },
+        dry_run=False,
+    )
+    assert retained2 == []
+    assert mac.read_text(encoding="utf-8").count('name="com.android.providers.media.module"') == 1
+
+
+def test_detect_role_for_single_apk_with_bundle_and_shared_uid(tmp_path: Path) -> None:
+    import zipfile
+    from src.core.keystore import generate_key_bundle
+    from src.core.manifest_inspector import ManifestInfo
+    from src.core.pipeline import detect_role_for_single_apk
+    from src.core.signer import SignConfig
+    import src.core.pipeline as pl
+
+    key_file = tmp_path / "rom.key"
+    bundle = generate_key_bundle(key_file, name="rom", mode="role_set", algorithm="EC-P256", validity_days=365)
+
+    apk = tmp_path / "UpdateApp.apk"
+    with zipfile.ZipFile(apk, "w") as zf:
+        zf.writestr("classes.dex", b"dex")
+
+    cfg = SignConfig(
+        java_bin=tmp_path / "java",
+        apksigner_jar=tmp_path / "apksigner.jar",
+        signapk_jar=tmp_path / "signapk.jar",
+        zipalign_bin=tmp_path / "zipalign",
+        conscrypt_lib_dir=tmp_path / "lib",
+    )
+
+    orig_has_sig = pl.has_existing_signature
+    orig_extract = pl.extract_primary_cert_identity
+    orig_manifest = pl.inspect_apk_manifest
+    try:
+        # 1) Cas mise à jour future : l'APK est déjà signé avec la clé 'media' du .key
+        pl.has_existing_signature = lambda _p: True
+        pl.extract_primary_cert_identity = lambda _c, _p: (bundle["keys"]["media"]["certDerHex"], [bundle["keys"]["media"]["sha256"]], ["v2", "v3"])
+        pl.inspect_apk_manifest = lambda _p: ManifestInfo(package_name="com.android.mtp")
+        info = detect_role_for_single_apk(apk, key_file, cfg)
+        assert info["detected_role"] == "media"
+        assert info["target_key_sha256"] == bundle["keys"]["media"]["sha256"]
+
+        # 2) Cas APK système inconnu avec sharedUserId=android.uid.system
+        pl.extract_primary_cert_identity = lambda _c, _p: ("deadbeef", [], ["v2"])
+        pl.inspect_apk_manifest = lambda _p: ManifestInfo(package_name="com.custom.sysapp", shared_user_id="android.uid.system")
+        info2 = detect_role_for_single_apk(apk, key_file, cfg)
+        assert info2["detected_role"] == "platform"
+    finally:
+        pl.has_existing_signature = orig_has_sig
+        pl.extract_primary_cert_identity = orig_extract
+        pl.inspect_apk_manifest = orig_manifest
 `;
 }
 

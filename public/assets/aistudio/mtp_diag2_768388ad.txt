@@ -1,0 +1,1799 @@
+===1 PROPS=== 
+[aaudio.hw_burst_min_usec]: [2000]
+[aaudio.mmap_exclusive_policy]: [2]
+[aaudio.mmap_policy]: [1]
+[apex.all.ready]: [true]
+[audio.safemedia.bypass]: [1]
+[bluetooth.device.class_of_device]: [90,2,12]
+[bluetooth.device.default_name]: [MiCC9 Pro]
+[bluetooth.hardware.power.operating_voltage_mv]: [3300]
+[bluetooth.profile.a2dp.source.enabled]: [true]
+[bluetooth.profile.asha.central.enabled]: [true]
+[bluetooth.profile.avrcp.target.enabled]: [true]
+[bluetooth.profile.bas.client.enabled]: [true]
+[bluetooth.profile.gatt.enabled]: [true]
+[bluetooth.profile.hfp.ag.enabled]: [true]
+[bluetooth.profile.hid.device.enabled]: [true]
+[bluetooth.profile.hid.host.enabled]: [true]
+[bluetooth.profile.map.server.enabled]: [true]
+[bluetooth.profile.opp.enabled]: [true]
+[bluetooth.profile.pan.nap.enabled]: [true]
+[bluetooth.profile.pan.panu.enabled]: [true]
+[bluetooth.profile.pbap.server.enabled]: [true]
+[bluetooth.profile.sap.server.enabled]: [true]
+[bootreceiver.enable]: [0]
+[build.version.extensions.ad_services]: [20]
+[build.version.extensions.b]: [20]
+[build.version.extensions.r]: [20]
+[build.version.extensions.s]: [20]
+[build.version.extensions.t]: [20]
+[build.version.extensions.u]: [20]
+[build.version.extensions.v]: [20]
+[cache_key.telephony.phone_account_to_subid]: [-1117541663008988522]
+[cache_key.telephony.subscription_manager_service]: [-1117541663008988537]
+[camera.disable_zsl_mode]: [1]
+[dalvik.vm.appimageformat]: [lz4]
+[dalvik.vm.debug.alloc]: [0]
+[dalvik.vm.dex2oat-Xms]: [64m]
+[dalvik.vm.dex2oat-Xmx]: [512m]
+[dalvik.vm.dex2oat-max-image-block-size]: [524288]
+[dalvik.vm.dex2oat-minidebuginfo]: [true]
+[dalvik.vm.dex2oat-resolve-startup-strings]: [true]
+[dalvik.vm.dex2oat64.enabled]: [true]
+[dalvik.vm.dexopt.secondary]: [true]
+[dalvik.vm.dexopt.thermal-cutoff]: [2]
+[dalvik.vm.enable_pr_dexopt]: [true]
+[dalvik.vm.finalizer-timeout-ms]: [40000]
+[dalvik.vm.heapgrowthlimit]: [256m]
+[dalvik.vm.heapmaxfree]: [32m]
+[dalvik.vm.heapminfree]: [8m]
+[dalvik.vm.heapsize]: [512m]
+[dalvik.vm.heapstartsize]: [16m]
+[dalvik.vm.heaptargetutilization]: [0.5]
+[dalvik.vm.image-dex2oat-Xms]: [64m]
+[dalvik.vm.image-dex2oat-Xmx]: [64m]
+[dalvik.vm.isa.arm.features]: [default]
+[dalvik.vm.isa.arm.variant]: [cortex-a55]
+[dalvik.vm.isa.arm64.features]: [default]
+[dalvik.vm.isa.arm64.variant]: [cortex-a55]
+[dalvik.vm.launchercompilerfilter]: [speed]
+[dalvik.vm.madvise.artfile.size]: [0]
+[dalvik.vm.madvise.odexfile.size]: [31457280]
+[dalvik.vm.madvise.vdexfile.size]: [31457280]
+[dalvik.vm.minidebuginfo]: [true]
+[dalvik.vm.ps-min-first-save-ms]: [150000]
+[dalvik.vm.systemservercompilerfilter]: [speed-profile]
+[dalvik.vm.systemuicompilerfilter]: [speed]
+[dalvik.vm.usap_pool_enabled]: [false]
+[dalvik.vm.usap_pool_refill_delay_ms]: [3000]
+[dalvik.vm.usap_pool_size_max]: [3]
+[dalvik.vm.usap_pool_size_min]: [1]
+[dalvik.vm.usap_refill_threshold]: [1]
+[dalvik.vm.useartservice]: [true]
+[dalvik.vm.usejit]: [true]
+[debug.atrace.tags.enableflags]: [0]
+[debug.force_rtl]: [false]
+[debug.gralloc.gfx_ubwc_disable]: [0]
+[debug.graphics.game_default_frame_rate.disabled]: [true]
+[debug.hwui.skia_tracing_enabled]: [false]
+[debug.hwui.skia_use_perfetto_track_events]: [false]
+[debug.perfetto.sdk_sysprop_guard_generation]: [0]
+[debug.renderengine.skia_tracing_enabled]: [false]
+[debug.renderengine.skia_use_perfetto_track_events]: [false]
+[debug.sf.auto_latch_unsignaled]: [0]
+[debug.sf.early.app.duration]: [13666666]
+[debug.sf.early.sf.duration]: [15666666]
+[debug.sf.earlyGl.app.duration]: [13666666]
+[debug.sf.earlyGl.sf.duration]: [15666666]
+[debug.sf.enable_gl_backpressure]: [0]
+[debug.sf.enable_hwc_vds]: [1]
+[debug.sf.latch_unsignaled]: [1]
+[debug.sf.late.app.duration]: [13666666]
+[debug.sf.late.sf.duration]: [15666666]
+[debug.sf.predict_hwc_composition_strategy]: [0]
+[debug.sf.treat_170m_as_sRGB]: [1]
+[debug.sf.use_phase_offsets_as_durations]: [1]
+[debug.stagefright.c2inputsurface]: [-1]
+[debug.tracing.battery_status]: [2]
+[debug.tracing.device_state]: [0:DEFAULT]
+[debug.tracing.mcc]: [646]
+[debug.tracing.mnc]: [1]
+[debug.tracing.plug_type]: [2]
+[debug.tracing.screen_brightness]: [0.15596788]
+[debug.tracing.screen_state]: [2]
+[dev.bootcomplete]: [1]
+[dev.mnt.blk.cache]: [sda30]
+[dev.mnt.blk.data]: [sda32]
+[dev.mnt.blk.data.user.0]: [sda32]
+[dev.mnt.blk.data_mirror.cur_profiles]: [sda32]
+[dev.mnt.blk.data_mirror.data_ce.null]: [sda32]
+[dev.mnt.blk.data_mirror.data_ce.null.0]: [sda32]
+[dev.mnt.blk.data_mirror.data_de.null]: [sda32]
+[dev.mnt.blk.data_mirror.misc_ce.null]: [sda32]
+[dev.mnt.blk.data_mirror.misc_de.null]: [sda32]
+[dev.mnt.blk.data_mirror.ref_profiles]: [sda32]
+[dev.mnt.blk.data_mirror.storage_area]: [sda32]
+[dev.mnt.blk.metadata]: [sda19]
+[dev.mnt.blk.mnt.vendor.persist]: [sdf7]
+[dev.mnt.blk.odm]: [sda24]
+[dev.mnt.blk.product]: [sda32]
+[dev.mnt.blk.root]: [sda32]
+[dev.mnt.blk.system_ext]: [sda32]
+[dev.mnt.blk.vendor]: [sda25]
+[dev.mnt.blk.vendor.bt_firmware]: [sde26]
+[dev.mnt.blk.vendor.dsp]: [sde47]
+[dev.mnt.blk.vendor.firmware_mnt]: [sde51]
+[dev.mnt.dev.cache]: [sda30]
+[dev.mnt.dev.data]: [dm-45]
+[dev.mnt.dev.data.user.0]: [dm-45]
+[dev.mnt.dev.data_mirror.cur_profiles]: [dm-45]
+[dev.mnt.dev.data_mirror.data_ce.null]: [dm-45]
+[dev.mnt.dev.data_mirror.data_ce.null.0]: [dm-45]
+[dev.mnt.dev.data_mirror.data_de.null]: [dm-45]
+[dev.mnt.dev.data_mirror.misc_ce.null]: [dm-45]
+[dev.mnt.dev.data_mirror.misc_de.null]: [dm-45]
+[dev.mnt.dev.data_mirror.ref_profiles]: [dm-45]
+[dev.mnt.dev.data_mirror.storage_area]: [dm-45]
+[dev.mnt.dev.metadata]: [sda19]
+[dev.mnt.dev.mnt.vendor.persist]: [sdf7]
+[dev.mnt.dev.odm]: [dm-3]
+[dev.mnt.dev.product]: [dm-6]
+[dev.mnt.dev.root]: [dm-7]
+[dev.mnt.dev.system_ext]: [dm-8]
+[dev.mnt.dev.vendor]: [dm-1]
+[dev.mnt.dev.vendor.bt_firmware]: [sde26]
+[dev.mnt.dev.vendor.dsp]: [sde47]
+[dev.mnt.dev.vendor.firmware_mnt]: [sde51]
+[dev.mnt.rootdisk.cache]: [sda]
+[dev.mnt.rootdisk.data]: [sda]
+[dev.mnt.rootdisk.data.user.0]: [sda]
+[dev.mnt.rootdisk.data_mirror.cur_profiles]: [sda]
+[dev.mnt.rootdisk.data_mirror.data_ce.null]: [sda]
+[dev.mnt.rootdisk.data_mirror.data_ce.null.0]: [sda]
+[dev.mnt.rootdisk.data_mirror.data_de.null]: [sda]
+[dev.mnt.rootdisk.data_mirror.misc_ce.null]: [sda]
+[dev.mnt.rootdisk.data_mirror.misc_de.null]: [sda]
+[dev.mnt.rootdisk.data_mirror.ref_profiles]: [sda]
+[dev.mnt.rootdisk.data_mirror.storage_area]: [sda]
+[dev.mnt.rootdisk.metadata]: [sda]
+[dev.mnt.rootdisk.mnt.vendor.persist]: [sdf]
+[dev.mnt.rootdisk.odm]: [sda]
+[dev.mnt.rootdisk.product]: [sda]
+[dev.mnt.rootdisk.root]: [sda]
+[dev.mnt.rootdisk.system_ext]: [sda]
+[dev.mnt.rootdisk.vendor]: [sda]
+[dev.mnt.rootdisk.vendor.bt_firmware]: [sde]
+[dev.mnt.rootdisk.vendor.dsp]: [sde]
+[dev.mnt.rootdisk.vendor.firmware_mnt]: [sde]
+[gsm.current.phone-type]: [1,1]
+[gsm.network.type]: [LTE,LTE]
+[gsm.operator.alpha]: [Airtel MG,Yas]
+[gsm.operator.iso-country]: [mg,mg]
+[gsm.operator.isroaming]: [false,false]
+[gsm.operator.numeric]: [64601,64604]
+[gsm.sim.operator.alpha]: [Airtel MG,Yas]
+[gsm.sim.operator.iso-country]: [mg,mg]
+[gsm.sim.operator.numeric]: [64601,64604]
+[gsm.sim.state]: [LOADED,LOADED]
+[gsm.version.baseband]: [4.3.c5-00123-0818_1436_91c0058cf1,4.3.c5-00123-0818_1436_91c0058cf1]
+[gsm.version.ril-impl]: [Qualcomm RIL 1.0]
+[hwservicemanager.ready]: [true]
+[init.svc.adbd]: [stopped]
+[init.svc.apexd]: [stopped]
+[init.svc.apexd-bootstrap]: [stopped]
+[init.svc.apexd-snapshotde]: [stopped]
+[init.svc.art_boot]: [stopped]
+[init.svc.artd]: [running]
+[init.svc.audioserver]: [running]
+[init.svc.batterysecret]: [running]
+[init.svc.bootanim]: [stopped]
+[init.svc.boringssl_self_test32]: [stopped]
+[init.svc.boringssl_self_test32_vendor]: [stopped]
+[init.svc.boringssl_self_test64]: [stopped]
+[init.svc.boringssl_self_test64_vendor]: [stopped]
+[init.svc.boringssl_self_test_apex32]: [stopped]
+[init.svc.boringssl_self_test_apex64]: [stopped]
+[init.svc.bpfloader]: [stopped]
+[init.svc.cameraserver]: [running]
+[init.svc.credstore]: [running]
+[init.svc.derive_classpath]: [stopped]
+[init.svc.derive_sdk]: [stopped]
+[init.svc.dpmQmiMgr]: [running]
+[init.svc.dpmd]: [running]
+[init.svc.drm]: [running]
+[init.svc.early_system_aconfigd_platform_init]: [stopped]
+[init.svc.gatekeeper-1-0]: [running]
+[init.svc.gatekeeperd]: [running]
+[init.svc.gnss_service]: [running]
+[init.svc.gpu]: [running]
+[init.svc.gsid]: [stopped]
+[init.svc.heapprofd]: [stopped]
+[init.svc.hidl_memory]: [running]
+[init.svc.hwservicemanager]: [running]
+[init.svc.idmap2d]: [stopped]
+[init.svc.incidentd]: [running]
+[init.svc.installd]: [running]
+[init.svc.irsc_util]: [stopped]
+[init.svc.keystore2]: [running]
+[init.svc.lmkd]: [running]
+[init.svc.logd]: [running]
+[init.svc.logd-auditctl]: [stopped]
+[init.svc.logd-reinit]: [stopped]
+[init.svc.mainline_aconfigd_init]: [stopped]
+[init.svc.mainline_aconfigd_socket_service]: [stopped]
+[init.svc.media]: [running]
+[init.svc.media.swcodec]: [running]
+[init.svc.mediadrm]: [running]
+[init.svc.mediaextractor]: [running]
+[init.svc.mediametrics]: [running]
+[init.svc.mi_thermald]: [running]
+[init.svc.misctrl]: [stopped]
+[init.svc.netd]: [running]
+[init.svc.odsign]: [stopped]
+[init.svc.perfetto_persistent_sysui_tracing_for_bugreport]: [stopped]
+[init.svc.prng_seeder]: [running]
+[init.svc.servicemanager]: [running]
+[init.svc.soter-1-0]: [running]
+[init.svc.statsd]: [running]
+[init.svc.storaged]: [running]
+[init.svc.surfaceflinger]: [running]
+[init.svc.system_aconfigd_platform_init]: [stopped]
+[init.svc.system_aconfigd_socket_service]: [stopped]
+[init.svc.system_suspend]: [running]
+[init.svc.time_daemon]: [running]
+[init.svc.tombstoned]: [running]
+[init.svc.traced]: [running]
+[init.svc.traced_perf]: [stopped]
+[init.svc.traced_probes]: [running]
+[init.svc.traced_relay]: [stopped]
+[init.svc.ueventd]: [running]
+[init.svc.usbd]: [stopped]
+[init.svc.vendor-qti-media-c2-hal-1-0]: [running]
+[init.svc.vndservicemanager]: [running]
+[init.svc.vold]: [running]
+[init.svc.wfdvndservice]: [running]
+[init.svc.wificond]: [running]
+[init.svc.wifidisplayhalservice]: [running]
+[init.svc.zygote]: [running]
+[init.svc.zygote_secondary]: [running]
+[is_expressive_design_enabled]: [true]
+[kcmdline.binder]: [c]
+[kcmdline.loaded]: [1]
+[log.tag.APM_AudioPolicyManager]: [D]
+[log.tag.stats_log]: [I]
+[logd.ready]: [true]
+[media.recorder.show_manufacturer_and_model]: [true]
+[net.bt.name]: [Android]
+[net.tethering.noprovisioning]: [true]
+[odsign.key.done]: [1]
+[odsign.verification.done]: [1]
+[odsign.verification.success]: [1]
+[oplusboot.verifiedbootstate]: [green]
+[persist.data.df.agg.dl_pkt]: [10]
+[persist.data.df.agg.dl_size]: [4096]
+[persist.data.df.dev_name]: [rmnet_usb0]
+[persist.data.df.dl_mode]: [5]
+[persist.data.df.iwlan_mux]: [9]
+[persist.data.df.mux_count]: [8]
+[persist.data.df.ul_mode]: [5]
+[persist.data.wda.enable]: [true]
+[persist.dbg.volte_avail_ovr]: [1]
+[persist.dbg.vt_avail_ovr]: [1]
+[persist.dbg.wfc_avail_ovr]: [1]
+[persist.device_config.nnapi_native.current_feature_level]: [7]
+[persist.device_config.nnapi_native.telemetry_enable]: [false]
+[persist.device_config.runtime_native.metrics.reporting-mods]: [2]
+[persist.device_config.runtime_native.metrics.reporting-mods-server]: [2]
+[persist.device_config.runtime_native.metrics.reporting-num-mods]: [100]
+[persist.device_config.runtime_native.metrics.reporting-num-mods-server]: [100]
+[persist.device_config.runtime_native.metrics.reporting-spec]: [1,5,30,60,600]
+[persist.device_config.runtime_native.metrics.reporting-spec-server]: [1,10,60,3600,*]
+[persist.device_config.runtime_native.metrics.write-to-statsd]: [true]
+[persist.device_config.runtime_native.usap_pool_enabled]: [true]
+[persist.device_config.runtime_native.use_app_image_startup_cache]: [true]
+[persist.device_config.runtime_native_boot.disable_lock_profiling]: [false]
+[persist.device_config.runtime_native_boot.force_disable_uffd_gc]: [false]
+[persist.device_config.runtime_native_boot.iorap_blacklisted_packages]: []
+[persist.device_config.runtime_native_boot.iorap_perfetto_enable]: [false]
+[persist.device_config.runtime_native_boot.iorap_readahead_enable]: [false]
+[persist.device_config.runtime_native_boot.iorapd_options]: []
+[persist.device_config.runtime_native_boot.pin_camera]: [false]
+[persist.device_config.runtime_native_boot.use_generational_gc]: [true]
+[persist.display.color.advanced.enabled]: [false]
+[persist.display.reality.engine.enabled]: [false]
+[persist.log.tag.QC2Buf]: [W]
+[persist.log.tag.QC2V4l2Codec]: [E]
+[persist.radio.is_vonr_enabled_0]: [false]
+[persist.radio.is_vonr_enabled_1]: [false]
+[persist.radio.multisim.config]: [dsds]
+[persist.rcs.supported]: [1]
+[persist.rmnet.data.enable]: [true]
+[persist.sys.ax_emoji_style]: [android]
+[persist.sys.battery_bypass_supported]: [false]
+[persist.sys.boot.reason]: []
+[persist.sys.boot.reason.history]: [reboot,,1798179373
+reboot,,1798178509
+reboot,,1798178067
+reboot,,1798174091]
+[persist.sys.dalvik.vm.lib.2]: [libart.so]
+[persist.sys.default_launcher]: [0]
+[persist.sys.disable_rescue]: [true]
+[persist.sys.display_refresh_rates_list]: []
+[persist.sys.displayinset.top]: [0]
+[persist.sys.dun.override]: [0]
+[persist.sys.fuse]: [true]
+[persist.sys.gps.lpp]: [2]
+[persist.sys.hbmservice_file]: [/sys/class/backlight/panel0-backlight/hbm_mode]
+[persist.sys.lmk.reportkills]: [true]
+[persist.sys.locale]: [fr-MG]
+[persist.sys.native_binder_stats.call_sharding]: [20]
+[persist.sys.native_binder_stats.enabled]: [false]
+[persist.sys.native_binder_stats.process_sharding]: [50]
+[persist.sys.native_binder_stats.spam_sharding]: [10]
+[persist.sys.native_binder_stats.system_call_sharding]: [100]
+[persist.sys.native_binder_stats.system_process_sharding]: [10]
+[persist.sys.native_binder_stats.system_spam_sharding]: [50]
+[persist.sys.pif.api_level]: [32]
+[persist.sys.pif.build.id]: [ZP11.260918.007]
+[persist.sys.pif.product.brand]: [google]
+[persist.sys.pif.product.device]: [bluejay]
+[persist.sys.pif.product.manufacturer]: [Google]
+[persist.sys.pif.product.model]: [Pixel 6a]
+[persist.sys.pif.product.name]: [bluejay_beta]
+[persist.sys.pif.security_patch]: [2026-10-05]
+[persist.sys.quickswitch_pixel_shipped]: [1]
+[persist.sys.sf.color_mode]: [0]
+[persist.sys.sf.color_saturation]: [1.0]
+[persist.sys.sf.native_mode]: [2]
+[persist.sys.strictmode.disable]: [true]
+[persist.sys.timezone]: [Indian/Antananarivo]
+[persist.sys.udfps.custom]: [true]
+[persist.sys.usb.config]: [adb]
+[persist.sys.with_google_apps]: [true]
+[persist.sysui.disableBlur]: [false]
+[persist.traced.enable]: [1]
+[persist.vendor.camera.frontMain.vendorID]: [01]
+[persist.vendor.camera.mi.module.info]: [back_camera=F4_semco_Samsung_s5khmx;back_camera_aux=F4_semco_Samsung_s5k2l7;]
+[persist.vendor.camera.mi.module.infoext]: [front_camera=F4_sunny_Samsung_s5kgd1;back_camera_aux=F4_sunny_Sony_imx350;]
+[persist.vendor.camera.mi.module.infoext2]: [back_camera_aux=F4_sunny_OV_ov02a10;back_camera_aux=F4_semco_OV_ov08a10;]
+[persist.vendor.camera.privapp.list]: [com.android.camera]
+[persist.vendor.camera.rearMacro.vendorID]: [01]
+[persist.vendor.camera.rearMain.vendorID]: [8F]
+[persist.vendor.camera.rearTele.vendorID]: [03]
+[persist.vendor.camera.rearTele4x.vendorID]: [03]
+[persist.vendor.camera.rearUltra.vendorID]: [01]
+[persist.vendor.dpm.feature]: [1]
+[persist.vendor.dpm.nsrm.bkg.evt]: [3955]
+[persist.wm.extensions.enabled]: [true]
+[pm.dexopt.ab-ota]: [speed-profile]
+[pm.dexopt.bg-dexopt]: [speed-profile]
+[pm.dexopt.boot-after-mainline-update]: [verify]
+[pm.dexopt.boot-after-ota]: [verify]
+[pm.dexopt.cmdline]: [verify]
+[pm.dexopt.downgrade_after_inactive_days]: [10]
+[pm.dexopt.first-boot]: [verify]
+[pm.dexopt.inactive]: [verify]
+[pm.dexopt.install]: [speed-profile]
+[pm.dexopt.install-bulk]: [speed-profile]
+[pm.dexopt.install-bulk-downgraded]: [verify]
+[pm.dexopt.install-bulk-secondary]: [verify]
+[pm.dexopt.install-bulk-secondary-downgraded]: [verify]
+[pm.dexopt.install-fast]: [skip]
+[pm.dexopt.post-boot]: [verify]
+[pm.dexopt.shared]: [speed]
+[ril.ecclist]: [911,112]
+[ril.ecclist1]: [911,112]
+[ril.limit_service_mnc]: [WCDMA_646]
+[ril.mcc.mnc0]: [64601]
+[ril.mcc.mnc1]: [64604]
+[ro.actionable_compatible_property.enabled]: [true]
+[ro.adb.secure]: [1]
+[ro.allow.mock.location]: [0]
+[ro.apex.updatable]: [true]
+[ro.appcompat_override.ro.boot.verifiedbootstate]: [green]
+[ro.atrace.core.services]: [com.google.android.gms,com.google.android.gms.ui,com.google.android.gms.persistent]
+[ro.baseband]: [msm]
+[ro.board.api_frozen]: [true]
+[ro.board.api_level]: [202504]
+[ro.board.platform]: [sm6150]
+[ro.boot.avb_version]: [1.3]
+[ro.boot.baseband]: [msm]
+[ro.boot.boot_devices]: [soc/1d84000.ufshc]
+[ro.boot.bootdevice]: [1d84000.ufshc]
+[ro.boot.bootreason]: [reboot,]
+[ro.boot.console]: [ttyMSM0]
+[ro.boot.cpuid]: [0xbac1e2fa]
+[ro.boot.dp]: [0x0]
+[ro.boot.dtb_idx]: [0]
+[ro.boot.dtbo_idx]: [0]
+[ro.boot.dynamic_partitions]: [true]
+[ro.boot.flash.locked]: [1]
+[ro.boot.fstab_suffix]: [default]
+[ro.boot.hardware]: [qcom]
+[ro.boot.hardware.cpu.pagesize]: [4096]
+[ro.boot.hardware.revision]: [GLOBAL_MP_6.19.9]
+[ro.boot.hwc]: [GLOBAL]
+[ro.boot.hwlevel]: [MP]
+[ro.boot.hwversion]: [6.19.9]
+[ro.boot.keymaster]: [1]
+[ro.boot.product.hardware.sku]: [nfc]
+[ro.boot.ramdump]: [disable]
+[ro.boot.secureboot]: [1]
+[ro.boot.selinux]: [enforcing]
+[ro.boot.serialno]: [20e010f8]
+[ro.boot.super_partition]: [system]
+[ro.boot.vbmeta.avb_version]: [1.0]
+[ro.boot.vbmeta.device_state]: [locked]
+[ro.boot.vbmeta.digest]: [eb4ab4f7e5ebff57b811f2125f845919262a4081cca8ef79c1adf1ebdca276c7]
+[ro.boot.vbmeta.hash_alg]: [sha256]
+[ro.boot.vbmeta.invalidate_on_error]: [yes]
+[ro.boot.vbmeta.size]: [4096]
+[ro.boot.verifiedbootstate]: [green]
+[ro.boot.veritymode]: [enforcing]
+[ro.boot.warranty_bit]: [0]
+[ro.bootimage.build.fingerprint]: [Xiaomi/raphael/raphael:11/RKQ1.200826.002/V12.5.2.0.RFKMIXM:user/release-keys]
+[ro.bootimage.build.type]: [user]
+[ro.bootloader]: [unknown]
+[ro.bootmode]: [unknown]
+[ro.bpf.kver_override]: [5.10.239]
+[ro.build.ab_update]: [false]
+[ro.build.backported_fixes.alias_bitset.long_list]: [18]
+[ro.build.characteristics]: [default]
+[ro.build.date]: [Wed Dec  9 13:30:24 UTC 2026]
+[ro.build.date.utc]: [1796823024]
+[ro.build.description]: [raphael-user 11 RKQ1.200826.002 V12.5.2.0.RFKMIXM release-keys]
+[ro.build.display.id]: [BP4A.251205.006 release-keys]
+[ro.build.expect.baseband]: [GLOBAL,4.3.c5-00100,V12.5.1.0.RFNMIXM]
+[ro.build.fingerprint]: [Xiaomi/raphael/raphael:11/RKQ1.200826.002/V12.5.2.0.RFKMIXM:user/release-keys]
+[ro.build.flavor]: [tucana-user]
+[ro.build.host]: [r-ba66ca79fe6c0e24-xlre]
+[ro.build.id]: [BP4A.251205.006]
+[ro.build.keys]: [release-keys]
+[ro.build.product]: [tucana]
+[ro.build.selinux]: [1]
+[ro.build.selinux.enforce]: [1]
+[ro.build.tags]: [release-keys]
+[ro.build.type]: [user]
+[ro.build.user]: [android-build]
+[ro.build.version.all_codenames]: [REL]
+[ro.build.version.base_os]: []
+[ro.build.version.codename]: [REL]
+[ro.build.version.incremental]: [1796823024]
+[ro.build.version.known_codenames]: [Base,Base11,Cupcake,Donut,Eclair,Eclair01,EclairMr1,Froyo,Gingerbread,GingerbreadMr1,Honeycomb,HoneycombMr1,HoneycombMr2,IceCreamSandwich,IceCreamSandwichMr1,JellyBean,JellyBeanMr1,JellyBeanMr2,Kitkat,KitkatWatch,Lollipop,LollipopMr1,M,N,NMr1,O,OMr1,P,Q,R,S,Sv2,Tiramisu,UpsideDownCake,VanillaIceCream,Baklava]
+[ro.build.version.min_supported_target_sdk]: [28]
+[ro.build.version.preview_sdk]: [0]
+[ro.build.version.preview_sdk_fingerprint]: [REL]
+[ro.build.version.release]: [16]
+[ro.build.version.release_or_codename]: [16]
+[ro.build.version.release_or_preview_display]: [16]
+[ro.build.version.sdk]: [36]
+[ro.build.version.sdk_full]: [36.1]
+[ro.build.version.security_patch]: [2026-12-01]
+[ro.carrier]: [unknown]
+[ro.com.android.dataroaming]: [true]
+[ro.com.android.mobiledata]: [false]
+[ro.com.android.wifi-watchlist]: [GoogleGuest]
+[ro.com.google.clientidbase]: [android-xiaomi]
+[ro.com.google.ime.theme_id]: [5]
+[ro.com.google.lens.oem_camera_package]: [com.android.camera]
+[ro.config.alarm_alert]: [Fresh_start.ogg]
+[ro.config.alarm_vol_steps]: [15]
+[ro.config.media_vol_steps]: [25]
+[ro.config.notification_sound]: [Eureka.ogg]
+[ro.config.notification_vol_steps]: [15]
+[ro.config.ring_vol_steps]: [15]
+[ro.config.ringtone]: [Your_new_adventure.ogg]
+[ro.config.vc_call_vol_steps]: [10]
+[ro.control_privapp_permissions]: [enforce]
+[ro.cp_system_other_odex]: [1]
+[ro.crypto.dm_default_key.options_format.version]: [2]
+[ro.crypto.metadata.enabled]: [true]
+[ro.crypto.state]: [encrypted]
+[ro.crypto.type]: [file]
+[ro.crypto.volume.filenames_mode]: [aes-256-cts]
+[ro.crypto.volume.metadata.method]: [dm-default-key]
+[ro.crypto.volume.options]: [::v2]
+[ro.custom.blur.enable]: [true]
+[ro.dalvik.vm.enable_uffd_gc]: [true]
+[ro.dalvik.vm.native.bridge]: [0]
+[ro.debuggable]: [0]
+[ro.error.receiver.system.apps]: [com.google.android.gms]
+[ro.face.sense_service]: [true]
+[ro.force.debuggable]: [0]
+[ro.frp.pst]: [/dev/block/bootdevice/by-name/frp]
+[ro.hardware]: [qcom]
+[ro.hardware.egl]: [adreno]
+[ro.hardware.vulkan]: [adreno]
+[ro.hwui.use_vulkan]: []
+[ro.input.video_enabled]: [false]
+[ro.is_ever_orange]: [0]
+[ro.kernel.version]: [4.14]
+[ro.lineage.device]: [tucana]
+[ro.llndk.api_level]: [202504]
+[ro.lmk.medium]: [700]
+[ro.logd.size.stats]: [64K]
+[ro.lunaris.build.version]: [3.14]
+[ro.lunaris.device]: [tucana]
+[ro.lunaris.display.version]: [v3.14-20261209]
+[ro.lunaris.maintainer]: [Deckner]
+[ro.lunaris.package.type]: [GMS-OFFICIAL]
+[ro.lunaris.version]: [16.0]
+[ro.netflix.bsp_rev]: [Q855-16947-1]
+[ro.odm.build.date]: [Sun Jun 14 07:43:15 UTC 2026]
+[ro.odm.build.date.utc]: [1781422995]
+[ro.odm.build.fingerprint]: [Xiaomi/raphael/raphael:11/RKQ1.200826.002/V12.5.2.0.RFKMIXM:user/release-keys]
+[ro.odm.build.version.incremental]: [1781422995]
+[ro.odm_dlkm.build.fingerprint]: [Xiaomi/raphael/raphael:11/RKQ1.200826.002/V12.5.2.0.RFKMIXM:user/release-keys]
+[ro.opa.eligible_device]: [true]
+[ro.opengles.version]: [196610]
+[ro.postinstall.fstab.prefix]: [/system]
+[ro.product.board]: [sm6150]
+[ro.product.brand]: [Xiaomi]
+[ro.product.build.date]: [Wed Dec  9 13:30:24 UTC 2026]
+[ro.product.build.date.utc]: [1796823024]
+[ro.product.build.fingerprint]: [Xiaomi/raphael/raphael:11/RKQ1.200826.002/V12.5.2.0.RFKMIXM:user/release-keys]
+[ro.product.build.id]: [BP4A.251205.006]
+[ro.product.build.tags]: [release-keys]
+[ro.product.build.type]: [user]
+[ro.product.build.version.incremental]: [1796823024]
+[ro.product.build.version.release]: [16]
+[ro.product.build.version.release_or_codename]: [16]
+[ro.product.build.version.sdk]: [36]
+[ro.product.build.version.sdk_full]: [36.1]
+[ro.product.cpu.abi]: [arm64-v8a]
+[ro.product.cpu.abilist]: [arm64-v8a,armeabi-v7a,armeabi]
+[ro.product.cpu.abilist32]: [armeabi-v7a,armeabi]
+[ro.product.cpu.abilist64]: [arm64-v8a]
+[ro.product.cpu.pagesize.max]: [4096]
+[ro.product.device]: [tucana]
+[ro.product.first_api_level]: [28]
+[ro.product.locale]: [en-US]
+[ro.product.manufacturer]: [Xiaomi]
+[ro.product.marketname]: [MiCC9 Pro]
+[ro.product.model]: [MiCC9 Pro]
+[ro.product.name]: [tucana]
+[ro.product.odm.brand]: [Xiaomi]
+[ro.product.odm.device]: [tucana]
+[ro.product.odm.manufacturer]: [Xiaomi]
+[ro.product.odm.marketname]: [MiCC9 Pro]
+[ro.product.odm.model]: [MiCC9 Pro]
+[ro.product.odm.name]: [tucana]
+[ro.product.odm_dlkm.brand]: [Xiaomi]
+[ro.product.odm_dlkm.device]: [tucana]
+[ro.product.odm_dlkm.marketname]: [MiCC9 Pro]
+[ro.product.odm_dlkm.model]: [MiCC9 Pro]
+[ro.product.product.brand]: [Xiaomi]
+[ro.product.product.device]: [tucana]
+[ro.product.product.manufacturer]: [Xiaomi]
+[ro.product.product.marketname]: [MiCC9 Pro]
+[ro.product.product.model]: [MiCC9 Pro]
+[ro.product.product.name]: [tucana]
+[ro.product.system.brand]: [Xiaomi]
+[ro.product.system.device]: [tucana]
+[ro.product.system.manufacturer]: [Xiaomi]
+[ro.product.system.marketname]: [MiCC9 Pro]
+[ro.product.system.model]: [MiCC9 Pro]
+[ro.product.system.name]: [tucana]
+[ro.product.system_ext.brand]: [Xiaomi]
+[ro.product.system_ext.device]: [tucana]
+[ro.product.system_ext.manufacturer]: [Xiaomi]
+[ro.product.system_ext.marketname]: [MiCC9 Pro]
+[ro.product.system_ext.model]: [MiCC9 Pro]
+[ro.product.system_ext.name]: [tucana]
+[ro.product.vendor.brand]: [Xiaomi]
+[ro.product.vendor.device]: [tucana]
+[ro.product.vendor.manufacturer]: [Xiaomi]
+[ro.product.vendor.marketname]: [MiCC9 Pro]
+[ro.product.vendor.model]: [MiCC9 Pro]
+[ro.product.vendor.name]: [lineage_tucana]
+[ro.product.vendor_dlkm.brand]: [Xiaomi]
+[ro.product.vendor_dlkm.device]: [tucana]
+[ro.product.vendor_dlkm.manufacturer]: [Xiaomi]
+[ro.product.vendor_dlkm.marketname]: [MiCC9 Pro]
+[ro.product.vendor_dlkm.model]: [MiCC9 Pro]
+[ro.product.vendor_dlkm.name]: [tucana]
+[ro.property_service.version]: [2]
+[ro.revision]: [0]
+[ro.secure]: [1]
+[ro.secureboot.devicelock]: [1]
+[ro.secureboot.lockstate]: [locked]
+[ro.serialno]: [20e010f8]
+[ro.setupwizard.enterprise_mode]: [1]
+[ro.setupwizard.esim_cid_ignore]: [00000001]
+[ro.setupwizard.gservices_delay]: [-1]
+[ro.setupwizard.mode]: [OPTIONAL]
+[ro.setupwizard.network_required]: [false]
+[ro.setupwizard.rotation_locked]: [true]
+[ro.sf.lcd_density]: [440]
+[ro.soc.manufacturer]: [QTI]
+[ro.soc.model]: [SM7150]
+[ro.storage_manager.enabled]: [true]
+[ro.support_one_handed_mode]: [true]
+[ro.surface_flinger.enable_frame_rate_override]: [false]
+[ro.surface_flinger.force_hwc_copy_for_virtual_displays]: [true]
+[ro.surface_flinger.game_default_frame_rate_override]: [60]
+[ro.surface_flinger.has_HDR_display]: [true]
+[ro.surface_flinger.has_wide_color_display]: [true]
+[ro.surface_flinger.max_frame_buffer_acquired_buffers]: [3]
+[ro.surface_flinger.max_virtual_display_dimension]: [4096]
+[ro.surface_flinger.protected_contents]: [true]
+[ro.surface_flinger.supports_background_blur]: [1]
+[ro.surface_flinger.uclamp.min]: [135]
+[ro.surface_flinger.use_color_management]: [true]
+[ro.surface_flinger.wcg_composition_dataspace]: [143261696]
+[ro.system.build.date]: [Wed Dec  9 13:30:24 UTC 2026]
+[ro.system.build.date.utc]: [1796823024]
+[ro.system.build.fingerprint]: [Xiaomi/raphael/raphael:11/RKQ1.200826.002/V12.5.2.0.RFKMIXM:user/release-keys]
+[ro.system.build.id]: [BP4A.251205.006]
+[ro.system.build.tags]: [release-keys]
+[ro.system.build.type]: [user]
+[ro.system.build.version.incremental]: [1796823024]
+[ro.system.build.version.release]: [16]
+[ro.system.build.version.release_or_codename]: [16]
+[ro.system.build.version.sdk]: [36]
+[ro.system.build.version.sdk_full]: [36.1]
+[ro.system.product.cpu.abilist]: [arm64-v8a,armeabi-v7a,armeabi]
+[ro.system.product.cpu.abilist32]: [armeabi-v7a,armeabi]
+[ro.system.product.cpu.abilist64]: [arm64-v8a]
+[ro.system_dlkm.build.type]: [user]
+[ro.system_ext.build.date]: [Wed Dec  9 13:30:24 UTC 2026]
+[ro.system_ext.build.date.utc]: [1796823024]
+[ro.system_ext.build.fingerprint]: [Xiaomi/raphael/raphael:11/RKQ1.200826.002/V12.5.2.0.RFKMIXM:user/release-keys]
+[ro.system_ext.build.id]: [BP4A.251205.006]
+[ro.system_ext.build.tags]: [release-keys]
+[ro.system_ext.build.type]: [user]
+[ro.system_ext.build.version.incremental]: [1796823024]
+[ro.system_ext.build.version.release]: [16]
+[ro.system_ext.build.version.release_or_codename]: [16]
+[ro.system_ext.build.version.sdk]: [36]
+[ro.system_ext.build.version.sdk_full]: [36.1]
+[ro.telephony.default_cdma_sub]: [0]
+[ro.telephony.default_network]: [22,22]
+[ro.treble.enabled]: [true]
+[ro.url.legal]: [http://www.google.com/intl/%s/mobile/android/basic/phone-legal.html]
+[ro.url.legal.android_privacy]: [http://www.google.com/intl/%s/mobile/android/basic/privacy.html]
+[ro.vendor.api_level]: [28]
+[ro.vendor.build.date]: [Sun Jun 14 07:43:15 UTC 2026]
+[ro.vendor.build.date.utc]: [1781422995]
+[ro.vendor.build.fingerprint]: [Xiaomi/raphael/raphael:11/RKQ1.200826.002/V12.5.2.0.RFKMIXM:user/release-keys]
+[ro.vendor.build.id]: [BP4A.251205.006]
+[ro.vendor.build.security_patch]: [2022-04-01]
+[ro.vendor.build.tags]: [test-keys]
+[ro.vendor.build.type]: [user]
+[ro.vendor.build.version.incremental]: [1781422995]
+[ro.vendor.build.version.release]: [16]
+[ro.vendor.build.version.release_or_codename]: [16]
+[ro.vendor.build.version.sdk]: [36]
+[ro.vendor.product.cpu.abilist]: [arm64-v8a,armeabi-v7a,armeabi]
+[ro.vendor.product.cpu.abilist32]: [armeabi-v7a,armeabi]
+[ro.vendor.product.cpu.abilist64]: [arm64-v8a]
+[ro.vendor.qti.va_aosp.support]: [1]
+[ro.vendor.qti.va_odm.support]: [1]
+[ro.vendor_dlkm.build.date]: [Sun Jun 14 07:43:15 UTC 2026]
+[ro.vendor_dlkm.build.date.utc]: [1781422995]
+[ro.vendor_dlkm.build.fingerprint]: [Xiaomi/raphael/raphael:11/RKQ1.200826.002/V12.5.2.0.RFKMIXM:user/release-keys]
+[ro.vendor_dlkm.build.id]: [BP4A.251205.006]
+[ro.vendor_dlkm.build.tags]: [test-keys]
+[ro.vendor_dlkm.build.type]: [user]
+[ro.vendor_dlkm.build.version.incremental]: [1781422995]
+[ro.vendor_dlkm.build.version.release]: [16]
+[ro.vendor_dlkm.build.version.release_or_codename]: [16]
+[ro.vendor_dlkm.build.version.sdk]: [36]
+[ro.warranty_bit]: [0]
+[ro.wifi.channels]: []
+[ro.zygote]: [zygote64_32]
+[ro.zygote.disable_gl_preload]: [1]
+[security.perf_harden]: [1]
+[selinux.restorecon_recursive]: [/data/misc_ce/0]
+[service.sf.cache_dir_available]: [1]
+[service.sf.present_timestamp]: [1]
+[servicemanager.ready]: [true]
+[setupwizard.feature.baseline_setupwizard_enabled]: [true]
+[setupwizard.feature.day_night_mode_enabled]: [true]
+[setupwizard.feature.default_locale_enhancement_enabled]: [true]
+[setupwizard.feature.device_info_icon_enabled]: [true]
+[setupwizard.feature.enable_gil]: []
+[setupwizard.feature.enable_gil_logging]: [true]
+[setupwizard.feature.enable_minors_setup_flow]: [true]
+[setupwizard.feature.enable_parental_notice_activity]: [true]
+[setupwizard.feature.enable_parental_setup]: [true]
+[setupwizard.feature.enable_quick_start_flow]: [true]
+[setupwizard.feature.enable_restore_anytime]: [true]
+[setupwizard.feature.enable_wifi_tracker]: [true]
+[setupwizard.feature.enhanced_setup_design_metrics]: [true]
+[setupwizard.feature.is_suw_onboarding_contract_enabled]: [true]
+[setupwizard.feature.joined_up_loading]: [true]
+[setupwizard.feature.lifecycle_refactoring]: [true]
+[setupwizard.feature.locale_agnostic_enabled]: [true]
+[setupwizard.feature.notification_refactoring]: [true]
+[setupwizard.feature.portal_notification]: [true]
+[setupwizard.feature.predeferred_enabled]: [false]
+[setupwizard.feature.provisioning_profile_mode]: [true]
+[setupwizard.theme]: [glif_expressive]
+[sys.boot.reason]: [reboot,]
+[sys.boot.reason.last]: [reboot,]
+[sys.boot_completed]: [1]
+[sys.bootstat.first_boot_completed]: [1]
+[sys.fuse.transcode_enabled]: [true]
+[sys.init.perf_lsm_hooks]: [1]
+[sys.sysctl.extra_free_kbytes]: [29615]
+[sys.system_server.start_count]: [1]
+[sys.system_server.start_elapsed]: [12612]
+[sys.system_server.start_uptime]: [12612]
+[sys.usb.configfs]: [2]
+[sys.usb.controller]: [a600000.dwc3]
+[sys.usb.mtp.batchcancel]: [1]
+[sys.usb.mtp.device_type]: [3]
+[sys.user.0.ce_available]: [true]
+[sys.wifitracing.started]: [1]
+[telephony.lteOnCdmaDevice]: [1]
+[vendor.camera.aux.packagelist]: [org.codeaurora.snapcam,com.android.camera,org.lineageos.aperture,org.lineageos.aperture.dev]
+[vendor.camera.boot_complete]: [true]
+[vendor.display.comp_mask]: [0]
+[vendor.display.dataspace_saturation_matrix]: [1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0]
+[vendor.display.disable_decimation]: [1]
+[vendor.display.disable_excl_rect]: [0]
+[vendor.display.disable_excl_rect_partial_fb]: [1]
+[vendor.display.disable_hw_recovery_dump]: [1]
+[vendor.display.disable_inline_rotator]: [1]
+[vendor.display.disable_scaler]: [0]
+[vendor.display.disable_ui_3d_tonemap]: [1]
+[vendor.display.enable_default_color_mode]: [1]
+[vendor.display.enable_null_display]: [0]
+[vendor.display.enable_optimize_refresh]: [1]
+[vendor.display.qdcm.mode_combine]: [1]
+[vendor.gralloc.disable_ubwc]: [0]
+[vold.has_adoptable]: [1]
+[vold.has_compress]: [0]
+[vold.has_quota]: [1]
+[vold.has_reserved]: [1]
+[zygote.critical_window.minute]: [10]
+===2 USB=== 
+USB MANAGER STATE (dumpsys usb):
+{
+  device_manager={
+    handler={
+      current_functions=MIDI
+      current_functions_applied=true
+      screen_locked=false
+      connected=true
+      configured=true
+      host_connected=false
+      source_power=false
+      sink_power=true
+      usb_charging=true
+      hide_usb_notification=false
+      audio_accessory_connected=false
+      kernel_state=CONFIGURED
+    }
+    USB Event Log=UsbDeviceManager activity
+    USB Event=[
+      12-25 09:16:34:469 USB intent: Intent { act=android.hardware.usb.action.USB_STATE flg=0x31000000 xflg=0x4 (has extras) }
+      12-25 09:16:34:470 USB intent: Intent { act=android.hardware.usb.action.USB_STATE flg=0x31000000 xflg=0x4 (has extras) }
+      12-25 09:19:35:286 USB UEVENT: {SUBSYSTEM=android_usb, SEQNUM=8406, ACTION=change, USB_STATE=CONNECTED, DEVPATH=/devices/virtual/android_usb/android0}
+      12-25 09:19:35:296 USB intent: Intent { act=android.hardware.usb.action.USB_STATE flg=0x31000000 xflg=0x4 (has extras) }
+      12-25 09:19:35:415 USB UEVENT: {SUBSYSTEM=android_usb, SEQNUM=8407, ACTION=change, USB_STATE=CONFIGURED, DEVPATH=/devices/virtual/android_usb/android0}
+      12-25 09:19:35:419 USB intent: Intent { act=android.hardware.usb.action.USB_STATE flg=0x31000000 xflg=0x4 (has extras) }
+      12-25 09:19:55:748 USB intent: Intent { act=android.hardware.usb.action.USB_STATE flg=0x31000000 xflg=0x4 (has extras) }
+      12-25 09:19:56:363 USB UEVENT: {SUBSYSTEM=android_usb, SEQNUM=8425, ACTION=change, USB_STATE=DISCONNECTED, DEVPATH=/devices/virtual/android_usb/android0}
+      12-25 09:19:56:577 USB UEVENT: {SUBSYSTEM=android_usb, SEQNUM=8426, ACTION=change, USB_STATE=CONNECTED, DEVPATH=/devices/virtual/android_usb/android0}
+      12-25 09:19:56:588 USB intent: Intent { act=android.hardware.usb.action.USB_STATE flg=0x31000000 xflg=0x4 (has extras) }
+      12-25 09:19:56:655 USB UEVENT: {SUBSYSTEM=android_usb, SEQNUM=8427, ACTION=change, USB_STATE=CONFIGURED, DEVPATH=/devices/virtual/android_usb/android0}
+      12-25 09:19:56:660 USB intent: Intent { act=android.hardware.usb.action.USB_STATE flg=0x31000000 xflg=0x4 (has extras) }
+      12-25 09:20:39:036 USB UEVENT: {SUBSYSTEM=android_usb, SEQNUM=8474, ACTION=change, USB_STATE=DISCONNECTED, DEVPATH=/devices/virtual/android_usb/android0}
+      12-25 09:20:42:043 USB intent: Intent { act=android.hardware.usb.action.USB_STATE flg=0x31000000 xflg=0x4 (has extras) }
+      12-25 09:20:47:619 USB UEVENT: {SUBSYSTEM=android_usb, SEQNUM=8511, ACTION=change, USB_STATE=CONNECTED, DEVPATH=/devices/virtual/android_usb/android0}
+      12-25 09:20:47:643 USB intent: Intent { act=android.hardware.usb.action.USB_STATE flg=0x31000000 xflg=0x4 (has extras) }
+      12-25 09:20:47:691 USB UEVENT: {SUBSYSTEM=android_usb, SEQNUM=8512, ACTION=change, USB_STATE=CONFIGURED, DEVPATH=/devices/virtual/android_usb/android0}
+      12-25 09:20:47:708 USB intent: Intent { act=android.hardware.usb.action.USB_STATE flg=0x31000000 xflg=0x4 (has extras) }
+      12-25 09:21:09:998 USB intent: Intent { act=android.hardware.usb.action.USB_STATE flg=0x31000000 xflg=0x4 (has extras) }
+      12-25 09:21:10:600 USB UEVENT: {SUBSYSTEM=android_usb, SEQNUM=8521, ACTION=change, USB_STATE=DISCONNECTED, DEVPATH=/devices/virtual/android_usb/android0}
+      12-25 09:21:10:816 USB UEVENT: {SUBSYSTEM=android_usb, SEQNUM=8523, ACTION=change, USB_STATE=CONNECTED, DEVPATH=/devices/virtual/android_usb/android0}
+      12-25 09:21:10:823 USB intent: Intent { act=android.hardware.usb.action.USB_STATE flg=0x31000000 xflg=0x4 (has extras) }
+      12-25 09:21:10:864 USB UEVENT: {SUBSYSTEM=android_usb, SEQNUM=8524, ACTION=change, USB_STATE=CONFIGURED, DEVPATH=/devices/virtual/android_usb/android0}
+      12-25 09:21:10:868 USB intent: Intent { act=android.hardware.usb.action.USB_STATE flg=0x31000000 xflg=0x4 (has extras) }
+      12-25 09:21:33:989 USB UEVENT: {SUBSYSTEM=android_usb, SEQNUM=8536, ACTION=change, USB_STATE=DISCONNECTED, DEVPATH=/devices/virtual/android_usb/android0}
+      12-25 09:21:34:206 USB UEVENT: {SUBSYSTEM=android_usb, SEQNUM=8537, ACTION=change, USB_STATE=CONNECTED, DEVPATH=/devices/virtual/android_usb/android0}
+      12-25 09:21:34:224 USB intent: Intent { act=android.hardware.usb.action.USB_STATE flg=0x31000000 xflg=0x4 (has extras) }
+      12-25 09:21:34:255 USB UEVENT: {SUBSYSTEM=android_usb, SEQNUM=8538, ACTION=change, USB_STATE=CONFIGURED, DEVPATH=/devices/virtual/android_usb/android0}
+      12-25 09:21:34:258 USB intent: Intent { act=android.hardware.usb.action.USB_STATE flg=0x31000000 xflg=0x4 (has extras) }
+      12-25 09:21:50:239 USB UEVENT: {SUBSYSTEM=android_usb, SEQNUM=8548, ACTION=change, USB_STATE=DISCONNECTED, DEVPATH=/devices/virtual/android_usb/android0}
+      12-25 09:21:53:250 USB intent: Intent { act=android.hardware.usb.action.USB_STATE flg=0x31000000 xflg=0x4 (has extras) }
+      12-25 09:21:55:213 USB UEVENT: {SUBSYSTEM=android_usb, SEQNUM=8579, ACTION=change, USB_STATE=CONNECTED, DEVPATH=/devices/virtual/android_usb/android0}
+      12-25 09:21:55:240 USB intent: Intent { act=android.hardware.usb.action.USB_STATE flg=0x31000000 xflg=0x4 (has extras) }
+      12-25 09:21:55:258 USB UEVENT: {SUBSYSTEM=android_usb, SEQNUM=8580, ACTION=change, USB_STATE=CONFIGURED, DEVPATH=/devices/virtual/android_usb/android0}
+      12-25 09:21:55:265 USB intent: Intent { act=android.hardware.usb.action.USB_STATE flg=0x31000000 xflg=0x4 (has extras) }
+      12-25 09:22:12:723 USB intent: Intent { act=android.hardware.usb.action.USB_STATE flg=0x31000000 xflg=0x4 (has extras) }
+      12-25 09:22:13:328 USB UEVENT: {SUBSYSTEM=android_usb, SEQNUM=8592, ACTION=change, USB_STATE=DISCONNECTED, DEVPATH=/devices/virtual/android_usb/android0}
+      12-25 09:22:13:541 USB UEVENT: {SUBSYSTEM=android_usb, SEQNUM=8593, ACTION=change, USB_STATE=CONNECTED, DEVPATH=/devices/virtual/android_usb/android0}
+      12-25 09:22:13:556 USB intent: Intent { act=android.hardware.usb.action.USB_STATE flg=0x31000000 xflg=0x4 (has extras) }
+      12-25 09:22:13:587 USB UEVENT: {SUBSYSTEM=android_usb, SEQNUM=8594, ACTION=change, USB_STATE=CONFIGURED, DEVPATH=/devices/virtual/android_usb/android0}
+      12-25 09:22:13:591 USB intent: Intent { act=android.hardware.usb.action.USB_STATE flg=0x31000000 xflg=0x4 (has extras) }
+      12-25 09:23:07:458 USB UEVENT: {SUBSYSTEM=android_usb, SEQNUM=8638, ACTION=change, USB_STATE=DISCONNECTED, DEVPATH=/devices/virtual/android_usb/android0}
+      12-25 09:23:08:730 USB UEVENT: {SUBSYSTEM=android_usb, SEQNUM=8653, ACTION=change, USB_STATE=CONNECTED, DEVPATH=/devices/virtual/android_usb/android0}
+      12-25 09:23:08:734 USB intent: Intent { act=android.hardware.usb.action.USB_STATE flg=0x31000000 xflg=0x4 (has extras) }
+      12-25 09:23:08:809 USB UEVENT: {SUBSYSTEM=android_usb, SEQNUM=8656, ACTION=change, USB_STATE=CONFIGURED, DEVPATH=/devices/virtual/android_usb/android0}
+      12-25 09:23:08:811 USB intent: Intent { act=android.hardware.usb.action.USB_STATE flg=0x31000000 xflg=0x4 (has extras) }
+      12-25 09:23:20:047 USB UEVENT: {SUBSYSTEM=android_usb, SEQNUM=8667, ACTION=change, USB_STATE=DISCONNECTED, DEVPATH=/devices/virtual/android_usb/android0}
+      12-25 09:23:20:264 USB UEVENT: {SUBSYSTEM=android_usb, SEQNUM=8668, ACTION=change, USB_STATE=CONNECTED, DEVPATH=/devices/virtual/android_usb/android0}
+      12-25 09:23:20:274 USB intent: Intent { act=android.hardware.usb.action.USB_STATE flg=0x31000000 xflg=0x4 (has extras) }
+      12-25 09:23:20:313 USB UEVENT: {SUBSYSTEM=android_usb, SEQNUM=8669, ACTION=change, USB_STATE=CONFIGURED, DEVPATH=/devices/virtual/android_usb/android0}
+      12-25 09:23:20:316 USB intent: Intent { act=android.hardware.usb.action.USB_STATE flg=0x31000000 xflg=0x4 (has extras) }
+    ]
+  }
+  host_manager={
+    num_connects=0
+  }
+  port_manager={
+    is_simulation_active=false
+    usb_ports={
+      port={
+        id=otg_default
+        supported_modes=dual
+        supports_compliance_warnings=false
+      }
+      status={
+        connected=true
+        current_mode=ufp
+        power_role=sink
+        data_role=device
+        role_combinations=[
+          {
+            power_role=source
+            data_role=host
+          }
+          {
+            power_role=source
+            data_role=device
+          }
+          {
+            power_role=sink
+            data_role=host
+          }
+          {
+            power_role=sink
+            data_role=device
+          }
+        ]
+        contaminant_presence_status=not-supported
+        usb_data_status=unknown
+        is_power_transfer_limited=false
+        usb_power_brick_status=unknown
+        compliance_warning_status=[]
+      }
+      can_change_mode=true
+      can_change_power_role=true
+      can_change_data_role=true
+      connected_at_millis=426644
+      last_connect_duration_millis=0
+    }
+    usb_hal_version=13
+  }
+  alsa_manager={
+    cards_parser=-1
+  }
+  settings_manager={
+    user_settings={
+      user_id=0
+      device_attached_activities=[
+        {
+          activity={
+            package_name=com.android.mtp
+            class_name=com.android.mtp.ReceiverActivity
+          }
+          filters=[
+            {
+              vendor_id=-1
+              product_id=-1
+              class=255
+              subclass=255
+              protocol=0
+              manufacturer_name=null
+              product_name=null
+              serial_number=null
+            }
+            {
+              vendor_id=-1
+              product_id=-1
+              class=6
+              subclass=1
+              protocol=1
+              manufacturer_name=null
+              product_name=null
+              serial_number=null
+            }
+          ]
+        }
+        {
+          activity={
+            package_name=com.google.android.apps.photos
+            class_name=com.google.android.libraries.social.ingest.IngestActivity
+          }
+          filters={
+            vendor_id=-1
+            product_id=-1
+            class=6
+            subclass=1
+            protocol=1
+            manufacturer_name=null
+            product_name=null
+            serial_number=null
+          }
+        }
+      ]
+      accessory_attached_activities=[
+        {
+          activity={
+            package_name=com.google.android.gms
+            class_name=com.google.android.gms.backup.component.D2dSourceActivity
+          }
+          filters={
+            manufacturer=Google, Inc.
+            model=DeviceMigration
+            version=39842
+          }
+        }
+        {
+          activity={
+            package_name=com.google.android.projection.gearhead
+            class_name=com.google.android.apps.auto.carservice.gmscorecompatstub.StubFirstActivity
+          }
+          filters=[
+            {
+              manufacturer=Android
+              model=Android Open Automotive Protocol
+              version=null
+            }
+            {
+              manufacturer=Android
+              model=Android Auto
+              version=null
+            }
+            {
+              manufacturer=Android
+              model=Android
+              version=null
+            }
+          ]
+        }
+      ]
+    }
+    profile_group_settings={
+      parent_user_id=0
+      USB Event Log=UsbProfileGroupSettingsManager activity
+    }
+  }
+  permissions_manager={
+    user_permissions={
+      user_id=0
+    }
+  }
+}
+===3 MOUNT=== 
+Disks:
+
+Volumes:
+  VolumeInfo{emulated;0}:
+    type=EMULATED diskId=null partGuid= mountFlags=PRIMARY|VISIBLE_FOR_WRITE mountUserId=0 state=UNMOUNTABLE 
+    fsType=null fsUuid=null fsLabel=null 
+    path=/storage/emulated internalPath=/data/media 
+
+Records:
+
+Primary storage UUID: null
+
+Internal storage (null) total size: 64000000000 (61035 MiB)
+
+CE unlocked users: [0]
+System unlocked users: [0]
+
+mObbMounts:
+
+mObbPathToStateMap:
+
+Media cloud providers: {0=com.google.android.apps.photos.cloudpicker}
+
+Last maintenance: 2026-12-24 23:24:10
+===4 WINDOW=== 
+
+WINDOW MANAGER LAST ANR (dumpsys window lastanr)
+  <no ANR has occurred since boot>
+
+WINDOW MANAGER POLICY STATE (dumpsys window policy)
+    mSafeMode=false mSystemReady=true mSystemBooted=true
+    mCameraLensCoverState=CAMERA_LENS_COVER_ABSENT
+    mWakeGestureEnabledSetting=true
+    mUiMode=UI_MODE_TYPE_NORMALmEnableCarDockHomeCapture=false
+    mLidKeyboardAccessibility=0 mLidNavigationAccessibility=0 getLidBehavior=LID_BEHAVIOR_SLEEP
+    mLongPressOnBackBehavior=LONG_PRESS_BACK_NOTHING
+    mShortPressOnPowerBehavior=SHORT_PRESS_POWER_GO_TO_SLEEP
+    mLongPressOnPowerBehavior=LONG_PRESS_POWER_GLOBAL_ACTIONS
+    mLongPressOnPowerAssistantTimeoutMs=500
+    mVeryLongPressOnPowerBehavior=VERY_LONG_PRESS_POWER_NOTHING
+    mDoublePressOnPowerBehavior=MULTI_PRESS_POWER_NOTHING
+    mTriplePressOnPowerBehavior=MULTI_PRESS_POWER_NOTHING
+    mSupportShortPressPowerWhenDefaultDisplayOn=false
+        mShortPressOnSleepBehavior=SHORT_PRESS_SLEEP_GO_TO_SLEEP
+    mShortPressOnWindowBehavior=SHORT_PRESS_WINDOW_PICTURE_IN_PICTURE
+    mShortPressOnStemPrimaryBehavior=SHORT_PRESS_PRIMARY_NOTHING
+    mDoublePressOnStemPrimaryBehavior=DOUBLE_PRESS_PRIMARY_NOTHING
+    mTriplePressOnStemPrimaryBehavior=TRIPLE_PRESS_PRIMARY_NOTHING
+    mLongPressOnStemPrimaryBehavior=LONG_PRESS_PRIMARY_NOTHING
+    mAllowStartActivityForLongPressOnPowerDuringSetup=false
+    mHasSoftInput=true
+    mDismissImeOnBackKeyPressed=false mIncallPowerBehavior=sleep
+    mIncallBackBehavior=<nothing> mEndcallBehavior=sleep
+    mDisplayHomeButtonHandlers=
+    mKeyguardOccluded=false mKeyguardOccludedChanged=false mPendingKeyguardOccluded=false
+    mAllowLockscreenWhenOnDisplays=false mLockScreenTimeout=30000 mLockScreenTimerActive=false
+    mKidsModeEnabled=false
+    mKeyMapping.size=0
+    SingleKey rules:
+      KeyCode=KEYCODE_POWER, LongPress=true, VeryLongPress=false, MaxMultiPressCount=1
+      KeyCode=KEYCODE_BACK, LongPress=true, VeryLongPress=false, MaxMultiPressCount=1
+      KeyCode=KEYCODE_STYLUS_BUTTON_TAIL, LongPress=false, VeryLongPress=false, MaxMultiPressCount=2
+      KeyCode=KEYCODE_APP_SWITCH, LongPress=false, VeryLongPress=false, MaxMultiPressCount=2
+      KeyCode=KEYCODE_ASSIST, LongPress=true, VeryLongPress=false, MaxMultiPressCount=1
+    Deferred key action executor:
+      empty
+    WakeGestureListener
+      mTriggerRequested=false
+      mSensor=null
+    BurnInProtection
+      mBurnInProtectionActive=false
+      mHorizontalBurnInOffsetsBounds=(0, 0)
+      mVerticalBurnInOffsetsBounds=(0, 0)
+      mBurnInRadiusMaxSquared=-1
+      mLastBurnInOffset=(0, 0)
+      mOfsetChangeDirections=(1, 1)
+    KeyguardServiceDelegate
+      showing=false
+      inputRestricted=false
+      occluded=false
+      secure=false
+      dreaming=false
+      systemIsReady=true
+      deviceHasKeyguard=true
+      enabled=true
+      offReason=OFF_BECAUSE_OF_TIMEOUT
+      currentUser=-10000
+      bootCompleted=true
+      screenState=SCREEN_STATE_ON
+      interactiveState=INTERACTIVE_STATE_AWAKE
+      KeyguardStateMonitor
+        mIsShowing=false
+        mSimSecure=false
+        mInputRestricted=false
+        mTrusted=false
+        mCurrentUserId=0
+    Looper state:
+      Looper (android.ui, tid 22) {d234027}
+        (MessageQueue is using Concurrent implementation)
+        State: android.os.MessageQueue$TimedParkStateNode@ce1e111
+        PriorityQueue Messages: 
+        Message 1: { when=+95ms what=1 target=android.view.GestureDetector$GestureHandler async=false heapIndex=-1 }
+        Message 2: { when=+296ms what=3 target=android.view.GestureDetector$GestureHandler async=false heapIndex=-1 }
+        Message 3: { when=+395ms what=2 arg1=3 target=android.view.GestureDetector$GestureHandler async=false heapIndex=-1 }
+        AsyncPriorityQueue Messages: 
+        (Total messages: 4, polling=true, quitting=false)
+
+WINDOW MANAGER ANIMATOR STATE (dumpsys window animator)
+    Display{#0 state=ON size=1080x2340 ROTATION_0}:
+      Window #0: WindowStateAnimator{8f7697d com.android.systemui.wallpapers.ImageWallpaper}
+      Window #1: WindowStateAnimator{72a3072 com.android.launcher3/com.android.launcher3.CustomLauncher}
+      Window #2: WindowStateAnimator{1e58cc3 (1-1)-Window{ab34ea8 alpha=1.0 fl=}}
+      Window #3: WindowStateAnimator{1728940 com.android.settings/com.android.settings.Settings$UsbDetailsActivity}
+      Window #4: WindowStateAnimator{b162079 InputMethod}
+      Window #5: WindowStateAnimator{ce6e1be ShellDropTarget}
+      Window #6: WindowStateAnimator{e0a321f StatusBar}
+      Window #7: WindowStateAnimator{896f96c NotificationShade}
+      Window #8: WindowStateAnimator{a2b5bca Taskbar}
+      Window #9: WindowStateAnimator{2a9d13b DisplayBackGestureHandler 0}
+      Window #10: WindowStateAnimator{eb04058 ScreenDecorOverlay}
+      Window #11: WindowStateAnimator{b665b1 ScreenDecorOverlayBottom}
+
+
+
+WINDOW MANAGER SESSIONS (dumpsys window sessions)
+  Session Session{168b048 2360:u0a10316}:
+    numWindow=7 mCanAddInternalSystemWindow=true mAlertWindows={} mClientDead=false    mPackageName=com.android.systemui
+  Session Session{236973f 2841:u0a10304}:
+    numWindow=2 mCanAddInternalSystemWindow=true mAlertWindows={} mClientDead=false    mPackageName=com.android.launcher3
+  Session Session{35cd63a 3730:u0a10272}:
+    numWindow=1 mCanAddInternalSystemWindow=false mAlertWindows={} mClientDead=false    mPackageName=com.google.android.googlequicksearchbox
+  Session Session{7279009 6025:1000}:
+    numWindow=1 mCanAddInternalSystemWindow=true mAlertWindows={} mClientDead=false    mPackageName=com.android.settings
+  Session Session{fc86ad5 3528:u0a10281}:
+    numWindow=1 mCanAddInternalSystemWindow=false mAlertWindows={} mClientDead=false    mPackageName=com.google.android.inputmethod.latin
+
+WINDOW MANAGER DISPLAY CONTENTS (dumpsys window displays)
+  Display: mDisplayId=0 (organized)
+    init=1080x2340 440dpi mMinSizeOfResizeableTaskDp=220 cur=1080x2340 app=1080x2340 rng=1080x1080-2340x2340
+    deferred=false mLayoutNeeded=false
+  mLastOrientationSource=WindowedMagnification:0:31@114164941
+  deepestLastOrientationSource=ActivityRecord{125226518 u0 com.android.settings/.Settings$UsbDetailsActivity t25}
+  overrideConfig={1.0 646mcc1mnc [fr_MG] ldltr sw393dp w393dp h851dp 440dpi nrml long compactNeeded hdr widecg port finger -keyb/v/h -nav/h winConfig={ mBounds=Rect(0, 0 - 1080, 2340) mAppBounds=Rect(0, 0 - 1080, 2340) mMaxBounds=Rect(0, 0 - 1080, 2340) mDisplayRotation=ROTATION_0 mWindowingMode=fullscreen mActivityType=undefined mAlwaysOnTop=undefined mRotation=ROTATION_0} as.2 s.50 fontWeightAdjustment=0}
+  mHasSetIgnoreOrientationRequest=false ignoreOrientationRequest=false
+  mLayoutSeq=497
+  mImeLayeringTarget=Window{b43711a u0 com.android.settings/com.android.settings.Settings$UsbDetailsActivity}
+  mImeInputTarget=Window{b43711a u0 com.android.settings/com.android.settings.Settings$UsbDetailsActivity}
+  mImeControlTarget=Window{b43711a u0 com.android.settings/com.android.settings.Settings$UsbDetailsActivity}
+  mRemoteInsetsControlTarget=RemoteInsetsControlTarget{9598e97 displayId=0 requestedVisibleTypes=503 animatingTypes=0}
+  mCurrentFocus=Window{b43711a u0 com.android.settings/com.android.settings.Settings$UsbDetailsActivity}
+  mFocusedApp=ActivityRecord{125226518 u0 com.android.settings/.Settings$UsbDetailsActivity t25}
+  mFixedRotationLaunchingApp=null
+
+  mHoldScreenWindow=null
+  mObscuringWindow=Window{b43711a u0 com.android.settings/com.android.settings.Settings$UsbDetailsActivity}
+  mLastWakeLockHoldingWindow=null
+  mLastWakeLockObscuringWindow=Window{1f4ee38 u0 com.android.settings/com.android.settings.homepage.SettingsHomepageActivity}
+
+  displayId=0
+  mWallpaperTarget=null
+  mLastWallpaperZoomOut=1.0
+  token WallpaperWindowToken{b29a060 showWhenLocked=true}:
+    mWallpaperX=0.0
+    mWallpaperY=0.5
+    mWallpaperXStep=0.33333334
+    mWallpaperYStep=1.0
+    mWallpaperDisplayOffsetX=NA
+    mWallpaperDisplayOffsetY=NA
+
+  mSystemGestureExclusion=SkRegion()
+
+  Display areas in top down Z order:
+    * Leaf:36:36
+    * HideDisplayCutout:32:35
+      * OneHanded:34:35
+        * Leaf:34:35
+      * Leaf:33:33
+      * OneHanded:32:32
+        * Leaf:32:32
+    * WindowedMagnification:0:31 (organized)
+      * HideDisplayCutout:26:31
+        * OneHanded:26:31
+          * Leaf:26:31
+      * Leaf:24:25
+      * HideDisplayCutout:18:23
+        * OneHanded:18:23
+          * Leaf:23:23
+          * AppZoomOut:20:22 (organized)
+            * Leaf:20:22
+          * Leaf:18:19
+      * OneHanded:17:17
+        * Leaf:17:17
+      * HideDisplayCutout:16:16
+        * OneHanded:16:16
+          * AppZoomOut:16:16 (organized)
+            * Leaf:16:16
+      * OneHanded:15:15
+        * Leaf:15:15
+      * HideDisplayCutout:0:14
+        * OneHanded:0:14
+          * AppZoomOut:2:14 (organized)
+            * ImePlaceholder:13:14
+              * ImeContainer
+            * Leaf:3:12
+            * DefaultTaskDisplayArea (organized)
+          * Leaf:1:1
+          * AppZoomOut:0:0 (organized)
+            * Leaf:0:0
+
+  Task display areas in top down Z order:
+    TaskDisplayArea DefaultTaskDisplayArea
+      overrideConfig={0.0 ?mcc0mnc ?localeList ?layoutDir ?swdp ?wdp ?hdp ?density ?lsize ?long ?round ?ldr ?wideColorGamut ?orien ?uimode ?night ?touch ?keyb/?/? ?nav/? winConfig={ mBounds=Rect(0, 0 - 0, 0) mAppBounds=null mMaxBounds=Rect(0, 0 - 0, 0) mDisplayRotation=undefined mWindowingMode=fullscreen mActivityType=undefined mAlwaysOnTop=undefined mRotation=undefined} ?fontWeightAdjustment}
+      mPreferredTopFocusableRootTask=Task{b64a397 #25 type=standard A=1000:com.android.settings}
+      mLastFocusedRootTask=Task{b64a397 #25 type=standard A=1000:com.android.settings}
+      Application tokens in top down Z order:
+      * Task{b64a397 #25 type=standard A=1000:com.android.settings U=0 visible=true visibleRequested=true mode=fullscreen translucent=false sz=1}
+        bounds=[0,0][1080,2340]
+        * ActivityRecord{125226518 u0 com.android.settings/.Settings$UsbDetailsActivity t25}
+      * Task{3b21669 #1 type=home U=0 visible=false visibleRequested=false mode=fullscreen translucent=false sz=1}
+        bounds=[0,0][1080,2340]
+        * Task{b4842d #19 type=home I=com.android.launcher3/.CustomLauncher U=0 rootTaskId=1 visible=false visibleRequested=false mode=fullscreen translucent=true sz=1}
+          bounds=[0,0][1080,2340]
+          * ActivityRecord{85972055 u0 com.android.launcher3/.CustomLauncher t19}
+      * Task{9aad506 #3 name=SplitRoot type=undefined U=0 visible=false visibleRequested=false mode=fullscreen translucent=true sz=2}
+        bounds=[0,0][1080,2340]
+        * Task{73b87eb #5 name=side type=undefined U=0 rootTaskId=3 visible=false visibleRequested=false mode=multi-window translucent=true sz=0}
+          bounds=[0,2340][1080,3510]
+        * Task{348b7c7 #4 name=main type=undefined U=0 rootTaskId=3 visible=false visibleRequested=false mode=multi-window translucent=true sz=0}
+          bounds=[0,0][1080,2340]
+
+  rootHomeTask=Task=1
+
+  PinnedTaskController
+    mIsImeShowing=false
+    mImeHeight=0
+    mMinAspectRatio=0.41841003
+    mMaxAspectRatio=2.39
+
+  DisplayFrames w=1080 h=2340 r=0
+
+  DisplayPolicy
+    mCarDockEnablesAccelerometer=true mDeskDockEnablesAccelerometer=true
+    mDockMode=EXTRA_DOCK_STATE_UNDOCKED mLidState=LID_ABSENT
+    mAwake=true mScreenOnEarly=true mScreenOnFully=true
+    mKeyguardDrawComplete=true mWindowManagerDrawComplete=true
+    mHdmiPlugged=false
+    mLastAppearance=LIGHT_STATUS_BARS LIGHT_NAVIGATION_BARS
+    mLastBehavior=DEFAULT
+    mShowingDream=false mDreamingLockscreen=false
+    mStatusBar=Window{1afb523 u0 StatusBar}
+    mExpandedPanel=Window{c00bb2f u0 NotificationShade}
+    isKeyguardShowing=false
+    mNavigationBar=Window{f33107d u0 Taskbar}
+    mNavBarOpacityMode=2
+    mNavigationBarCanMove=false
+    mHasBottomNavigationBar=true
+    mLeftGestureHost=Window{f33107d u0 Taskbar}
+    mTopGestureHost=Window{1afb523 u0 StatusBar}
+    mRightGestureHost=Window{f33107d u0 Taskbar}
+    mBottomGestureHost=Window{f33107d u0 Taskbar}
+    mFocusedWindow=Window{b43711a u0 com.android.settings/com.android.settings.Settings$UsbDetailsActivity}
+    mTopFullscreenOpaqueWindowState=Window{b43711a u0 com.android.settings/com.android.settings.Settings$UsbDetailsActivity}
+    mSystemUiControllingWindow=Window{b43711a u0 com.android.settings/com.android.settings.Settings$UsbDetailsActivity}
+    mSystemBarColorApps={ActivityRecord{125226518 u0 com.android.settings/.Settings$UsbDetailsActivity t25}}
+    mNavBarColorWindowCandidate=Window{b43711a u0 com.android.settings/com.android.settings.Settings$UsbDetailsActivity}
+    mNavBarBackgroundWindowCandidate=Window{b43711a u0 com.android.settings/com.android.settings.Settings$UsbDetailsActivity}
+    mLastStatusBarAppearanceRegions=
+      AppearanceRegion{LIGHT_STATUS_BARS bounds=[0,0][1080,2340]}
+    mLastLetterboxDetails=
+    mStatusBarBackgroundWindows=
+      Window{b43711a u0 com.android.settings/com.android.settings.Settings$UsbDetailsActivity}
+    mTopIsFullscreen=false
+    mImeInsetsConsumed=false
+    mForceShowNavigationBarEnabled=false mAllowLockscreenWhenOn=false
+    mRemoteInsetsControllerControlsSystemBars=false
+    mDecorInsetsInfo:
+      ROTATION_0={nonDecorInsets=[0,0][0,0], overrideNonDecorInsets=[0,72][0,66], configInsets=[0,0][0,0], overrideConfigInsets=[0,77][0,66], overrideNonDecorFrame=[0,72][1080,2274], overrideConfigFrame=[0,77][1080,2274]}
+      ROTATION_90={nonDecorInsets=[0,0][0,0], overrideNonDecorInsets=[72,0][0,66], configInsets=[0,0][0,0], overrideConfigInsets=[72,77][0,66], overrideNonDecorFrame=[72,0][2340,1014], overrideConfigFrame=[72,77][2340,1014]}
+      ROTATION_180={nonDecorInsets=[0,0][0,0], overrideNonDecorInsets=[0,0][0,72], configInsets=[0,0][0,0], overrideConfigInsets=[0,77][0,72], overrideNonDecorFrame=[0,0][1080,2268], overrideConfigFrame=[0,77][1080,2268]}
+      ROTATION_270={nonDecorInsets=[0,0][0,0], overrideNonDecorInsets=[0,0][72,66], configInsets=[0,0][0,0], overrideConfigInsets=[0,77][72,66], overrideNonDecorFrame=[0,0][2268,1014], overrideConfigFrame=[0,77][2268,1014]}
+    SystemGestures:
+      mDisplayCutoutTouchableRegionSize=33
+      mSwipeStartThreshold=Rect(66, 105 - 66, 66)
+      mSwipeDistanceThreshold=66
+
+  DisplayRotation
+    mCurrentAppOrientation=SCREEN_ORIENTATION_UNSPECIFIED
+    mLastOrientation=-1
+    mRotation=0 mDeferredRotationPauseCount=0
+    mLandscapeRotation=ROTATION_90 mSeascapeRotation=ROTATION_270
+    mPortraitRotation=ROTATION_0 mUpsideDownRotation=ROTATION_180
+    mSupportAutoRotation=true
+    WindowOrientationListener
+      mEnabled=true
+      mCurrentRotation=ROTATION_0
+      mSensorType=null
+      mSensor={Sensor name="device_orient  Wakeup", vendor="xiaomi", version=1, type=27, maxRange=1.0, resolution=1.0, power=0.001, minDelay=0}
+      mRate=2
+      OrientationSensorJudge
+        mDesiredRotation=-1
+        mProposedRotation=-1
+        mTouching=true
+        mTouchEndedTimestampNanos=437544186815
+        mLastRotationResolution=0
+
+    mCarDockRotation=-1 mDeskDockRotation=-1
+    mUserRotationMode=USER_ROTATION_LOCKED mUserRotation=ROTATION_0 mCameraRotationMode=0 mAllowAllRotations=true
+    mDemoHdmiRotation=ROTATION_90 mDemoHdmiRotationLock=false mUndockedHdmiRotation=-1
+    mLidOpenRotation=-1
+    mFixedToUserRotation=false
+
+  InputConsumers:
+    name=recents_animation_input_consumer pid=2841 user=UserHandle{0}
+
+  WindowInsetsStateController
+    InsetsState
+      mDisplayFrame=Rect(0, 0 - 1080, 2340)
+      mDisplayCutout=DisplayCutout{insets=Rect(0, 72 - 0, 0) waterfall=Insets{left=0, top=0, right=0, bottom=0} boundingRect={Bounds=[Rect(0, 0 - 0, 0), Rect(467, 0 - 613, 72), Rect(0, 0 - 0, 0), Rect(0, 0 - 0, 0)]} cutoutPathParserInfo={CutoutPathParserInfo{displayWidth=1080 displayHeight=2340 physicalDisplayWidth=1080 physicalDisplayHeight=2340 density={2.75} cutoutSpec={M73,72 C34.5904014,71.9994844 10.2575195,71.9993984 0.00135404332,71.9997422 C-10.2556836,72.0000859 -34.5894683,72.0001719 -73,72 L-73,0 L73,0 L73,72 Z} rotation={0} scale={1.0} physicalPixelDisplaySizeRatio={1.0}}} sideOverrides={}}
+      mRoundedCorners=RoundedCorners{[RoundedCorner{position=TopLeft, radius=102, center=Point(102, 102)}, RoundedCorner{position=TopRight, radius=102, center=Point(978, 102)}, RoundedCorner{position=BottomRight, radius=102, center=Point(978, 2238)}, RoundedCorner{position=BottomLeft, radius=102, center=Point(102, 2238)}]}
+      mRoundedCornerFrame=Rect(0, 0 - 0, 0)
+      mPrivacyIndicatorBounds=PrivacyIndicatorBounds {static bounds=Rect(816, 0 - 1042, 77) rotation=0}
+      mDisplayShape=DisplayShape{ spec=-1084927657 displayWidth=1080 displayHeight=2340 physicalPixelDisplaySizeRatio=1.0 rotation=0 offsetX=0 offsetY=0 scale=1.0}
+        InsetsSource id=bad70001 type=navigationBars frame=[0,2274][1080,2340] visible=true flags=SUPPRESS_SCRIM|ANIMATE_RESIZING sideHint=BOTTOM boundingRects=null
+        InsetsSource id=bad70004 type=systemGestures frame=[0,0][82,2340] visible=true flags= sideHint=LEFT boundingRects=null
+        InsetsSource id=bad70005 type=mandatorySystemGestures frame=[0,2252][1080,2340] visible=true flags= sideHint=BOTTOM boundingRects=null
+        InsetsSource id=bad70006 type=tappableElement frame=[0,0][0,0] visible=true flags= sideHint=NONE boundingRects=null
+        InsetsSource id=bad70024 type=systemGestures frame=[998,0][1080,2340] visible=true flags= sideHint=RIGHT boundingRects=null
+        InsetsSource id=3 type=ime frame=[0,0][0,0] visible=false flags=INVALID sideHint=NONE boundingRects=null
+        InsetsSource id=27 type=displayCutout frame=[0,0][1080,72] visible=true flags= sideHint=TOP boundingRects=null
+        InsetsSource id=4d950000 type=statusBars frame=[0,0][1080,77] visible=true flags= sideHint=TOP boundingRects=null
+        InsetsSource id=4d950005 type=mandatorySystemGestures frame=[0,0][1080,105] visible=true flags= sideHint=TOP boundingRects=null
+        InsetsSource id=4d950006 type=tappableElement frame=[0,0][1080,77] visible=true flags= sideHint=TOP boundingRects=null
+    Control map:
+      Window{b43711a u0 com.android.settings/com.android.settings.Settings$UsbDetailsActivity}:
+        InsetsSourceControl: {bad70001 mType=navigationBars initiallyVisible mSurfacePosition=Point(0, 2274) mInsetsHint=Insets{left=0, top=0, right=0, bottom=66}}
+        InsetsSourceControl: {4d950000 mType=statusBars initiallyVisible mSurfacePosition=Point(0, 0) mInsetsHint=Insets{left=0, top=77, right=0, bottom=0}}
+        InsetsSourceControl: {3 mType=ime mSurfacePosition=Point(326, 2208) mInsetsHint=Insets{left=0, top=0, right=0, bottom=0}}
+    InsetsSourceProviders:
+      InsetsSourceProvider
+        mSource=InsetsSource id=4d950006 type=tappableElement frame=[0,0][1080,77] visible=true flags= sideHint=TOP boundingRects=null
+        mSourceFrame=Rect(0, 0 - 1080, 77)
+        mIsLeashInitialized=false mHasPendingPosition=false
+        mWin=Window{1afb523 u0 StatusBar}
+      InsetsSourceProvider
+        mSource=InsetsSource id=4d950005 type=mandatorySystemGestures frame=[0,0][1080,105] visible=true flags= sideHint=TOP boundingRects=null
+        mSourceFrame=Rect(0, 0 - 1080, 105)
+        mIsLeashInitialized=false mHasPendingPosition=false
+        mWin=Window{1afb523 u0 StatusBar}
+      InsetsSourceProvider
+        mSource=InsetsSource id=4d950000 type=statusBars frame=[0,0][1080,77] visible=true flags= sideHint=TOP boundingRects=null
+        mSourceFrame=Rect(0, 0 - 1080, 77)
+        mControl=InsetsSourceControl mId=4d950000 mType=statusBars mLeash=Surface(name=Surface(name=1afb523 StatusBar#73)/@0x6c5e88b - animation-leash of insets_animation#434)/@0x2e63276 mInitiallyVisible=true mSurfacePosition=Point(0, 0) mInsetsHint=Insets{left=0, top=77, right=0, bottom=0} mSkipAnimationOnce=false mImeStatsToken=null
+        mInsetsHint=Insets{left=0, top=77, right=0, bottom=0}
+        mIsLeashInitialized=true mHasPendingPosition=false
+        mWin=Window{1afb523 u0 StatusBar}
+        mAdapter=ControlAdapter mCapturedLeash=Surface(name=Surface(name=1afb523 StatusBar#73)/@0x6c5e88b - animation-leash of insets_animation#434)/@0x2e63276
+        mControlTarget=Window{b43711a u0 com.android.settings/com.android.settings.Settings$UsbDetailsActivity}
+      ImeInsetsSourceProvider
+        mSource=InsetsSource id=3 type=ime frame=[0,0][0,0] visible=false flags=INVALID sideHint=NONE boundingRects=null
+        mSourceFrame=Rect(326, 2208 - 754, 2340)
+        mControl=InsetsSourceControl mId=3 mType=ime mLeash=Surface(name=Surface(name=9c7f7b5 InputMethod#124)/@0x4cd5a31 - animation-leash of insets_animation#400)/@0x7332cb3 mInitiallyVisible=false mSurfacePosition=Point(326, 2208) mInsetsHint=Insets{left=0, top=0, right=0, bottom=0} mSkipAnimationOnce=false mImeStatsToken=null
+        mInsetsHint=Insets{left=0, top=0, right=0, bottom=0} stale
+        mIsLeashInitialized=true mHasPendingPosition=false
+        mWin=Window{9c7f7b5 u0 InputMethod}
+        mAdapter=ControlAdapter mCapturedLeash=Surface(name=Surface(name=9c7f7b5 InputMethod#124)/@0x4cd5a31 - animation-leash of insets_animation#400)/@0x7332cb3
+        mControlTarget=Window{b43711a u0 com.android.settings/com.android.settings.Settings$UsbDetailsActivity}
+        mImeShowing=false mLastDrawn=false
+      InsetsSourceProvider
+        mSource=InsetsSource id=bad70024 type=systemGestures frame=[998,0][1080,2340] visible=true flags= sideHint=RIGHT boundingRects=null
+        mSourceFrame=Rect(998, 0 - 1080, 2340)
+        mIsLeashInitialized=false mHasPendingPosition=false
+        mWin=Window{f33107d u0 Taskbar}
+      InsetsSourceProvider
+        mSource=InsetsSource id=bad70006 type=tappableElement frame=[0,0][0,0] visible=true flags= sideHint=NONE boundingRects=null
+        mSourceFrame=Rect(0, 0 - 0, 0)
+        mOverrideFrames={2031=Rect(0, 0 - 0, 0)}
+        mIsLeashInitialized=false mHasPendingPosition=false
+        mWin=Window{f33107d u0 Taskbar}
+      InsetsSourceProvider
+        mSource=InsetsSource id=bad70005 type=mandatorySystemGestures frame=[0,2252][1080,2340] visible=true flags= sideHint=BOTTOM boundingRects=null
+        mSourceFrame=Rect(0, 2252 - 1080, 2340)
+        mIsLeashInitialized=false mHasPendingPosition=false
+        mWin=Window{f33107d u0 Taskbar}
+      InsetsSourceProvider
+        mSource=InsetsSource id=bad70004 type=systemGestures frame=[0,0][82,2340] visible=true flags= sideHint=LEFT boundingRects=null
+        mSourceFrame=Rect(0, 0 - 82, 2340)
+        mIsLeashInitialized=false mHasPendingPosition=false
+        mWin=Window{f33107d u0 Taskbar}
+      InsetsSourceProvider
+        mSource=InsetsSource id=bad70001 type=navigationBars frame=[0,2274][1080,2340] visible=true flags=SUPPRESS_SCRIM|ANIMATE_RESIZING sideHint=BOTTOM boundingRects=null
+        mSourceFrame=Rect(0, 2274 - 1080, 2340)
+        mControl=InsetsSourceControl mId=bad70001 mType=navigationBars mLeash=Surface(name=Surface(name=f33107d Taskbar#66)/@0x5a08d68 - animation-leash of insets_animation#435)/@0xca7a077 mInitiallyVisible=true mSurfacePosition=Point(0, 2274) mInsetsHint=Insets{left=0, top=0, right=0, bottom=66} mSkipAnimationOnce=false mImeStatsToken=null
+        mInsetsHint=Insets{left=0, top=0, right=0, bottom=66}
+        mIsLeashInitialized=true mHasPendingPosition=false
+        mWin=Window{f33107d u0 Taskbar}
+        mAdapter=ControlAdapter mCapturedLeash=Surface(name=Surface(name=f33107d Taskbar#66)/@0x5a08d68 - animation-leash of insets_animation#435)/@0xca7a077
+        mControlTarget=Window{b43711a u0 com.android.settings/com.android.settings.Settings$UsbDetailsActivity}
+  InsetsPolicy
+    status: WINDOW_STATE_SHOWING
+    nav: WINDOW_STATE_SHOWING
+
+  DisplayWindowSettingsProvider
+    SettingsEntry{mWindowingMode=0, mUserRotationMode=null, mUserRotation=null, mForcedWidth=0, mForcedHeight=0, mForcedDensity=0, mForcedDensityRatio=0.0, mForcedScalingMode=null, mRemoveContentMode=0, mShouldShowWithInsecureKeyguard=null, mShouldShowSystemDecors=null, mIsHomeSupported=null, mShouldShowIme=null, mFixedToUserRotation=null, mIgnoreOrientationRequest=null, mIgnoreDisplayCutout=null, mDontMoveToTop=null, mForceAppsUniversalResizable=null}
+
+
+WINDOW MANAGER TOKENS (dumpsys window tokens)
+  All tokens:
+  Display #0
+    mInTouchMode=true
+  WindowToken{75530bf type=2011 android.os.Binder@da36de}
+  WindowToken{536e3b6 type=2024 android.os.BinderProxy@1c32d06}
+  WindowToken{27989c type=2024 android.os.BinderProxy@5ea100f}
+  ActivityRecord{85972055 u0 com.android.launcher3/.CustomLauncher t19}
+  WindowToken{7b9217b type=2024 android.os.BinderProxy@8df70ac}
+  WindowToken{25c3e52 type=2000 android.os.BinderProxy@f4026b4}
+  WindowToken{d9b1134 type=2038 android.os.BinderProxy@6516047}
+  WindowToken{d30bc3 type=2019 android.os.BinderProxy@bea8974}
+  WindowToken{28122c5 type=2040 android.os.BinderProxy@1969f09}
+  WallpaperWindowToken{b29a060 showWhenLocked=true}
+  ActivityRecord{125226518 u0 com.android.settings/.Settings$UsbDetailsActivity t25}
+
+WINDOW MANAGER WINDOWS (dumpsys window windows)
+  Window #0 Window{5fc84ba u0 ScreenDecorOverlayBottom}:
+    mDisplayId=0 mSession=Session{168b048 2360:u0a10316} mClient=android.os.BinderProxy@8df70ac
+    mOwnerUid=10316 showForAllUsers=true package=com.android.systemui appop=NONE
+    mAttrs={(0,0)(fillxwrap) gr=BOTTOM CENTER_VERTICAL sim={adjust=pan} layoutInDisplayCutoutMode=always ty=NAVIGATION_BAR_PANEL fmt=TRANSLUCENT
+      fl=NOT_FOCUSABLE NOT_TOUCHABLE NOT_TOUCH_MODAL LAYOUT_IN_SCREEN FLAG_SLIPPERY
+      pfl=SHOW_FOR_ALL_USERS NO_MOVE_ANIMATION IS_ROUNDED_CORNERS_OVERLAY COLOR_SPACE_AGNOSTIC FIT_INSETS_CONTROLLED TRUSTED_OVERLAY
+      vsysui=LAYOUT_STABLE
+      bhv=DEFAULT
+      frameRateBoostOnTouch=true
+      dvrrWindowFrameRateHint=true}
+    Requested w=1080 h=77 mLayoutSeq=497
+    mHasSurface=true isReadyForDisplay()=true mWindowRemovalAllowed=false
+    WindowStateAnimator{b665b1 ScreenDecorOverlayBottom}:
+      Surface: shown=true    isOnScreen=true
+    isVisible=true
+    keepClearAreas: restricted=[], unrestricted=[]
+    mPrepareSyncSeqId=0
+    mBufferSeqId=0
+  Window #1 Window{2cdce69 u0 ScreenDecorOverlay}:
+    mDisplayId=0 mSession=Session{168b048 2360:u0a10316} mClient=android.os.BinderProxy@1c32d06
+    mOwnerUid=10316 showForAllUsers=true package=com.android.systemui appop=NONE
+    mAttrs={(0,0)(fillxwrap) gr=TOP CENTER_VERTICAL sim={adjust=pan} layoutInDisplayCutoutMode=always ty=NAVIGATION_BAR_PANEL fmt=TRANSLUCENT
+      fl=NOT_FOCUSABLE NOT_TOUCHABLE NOT_TOUCH_MODAL LAYOUT_IN_SCREEN FLAG_SLIPPERY
+      pfl=SHOW_FOR_ALL_USERS NO_MOVE_ANIMATION IS_ROUNDED_CORNERS_OVERLAY COLOR_SPACE_AGNOSTIC FIT_INSETS_CONTROLLED TRUSTED_OVERLAY
+      vsysui=LAYOUT_STABLE
+      bhv=DEFAULT
+      frameRateBoostOnTouch=true
+      dvrrWindowFrameRateHint=true}
+    Requested w=1080 h=77 mLayoutSeq=497
+    mHasSurface=true isReadyForDisplay()=true mWindowRemovalAllowed=false
+    WindowStateAnimator{eb04058 ScreenDecorOverlay}:
+      Surface: shown=true    isOnScreen=true
+    isVisible=true
+    keepClearAreas: restricted=[], unrestricted=[]
+    mPrepareSyncSeqId=0
+    mBufferSeqId=0
+  Window #2 Window{9f867a u0 DisplayBackGestureHandler 0}:
+    mDisplayId=0 mSession=Session{168b048 2360:u0a10316} mClient=android.os.BinderProxy@5ea100f
+    mOwnerUid=10316 showForAllUsers=true package=com.android.systemui appop=NONE
+    mAttrs={(0,871)(289x737) gr=TOP RIGHT CENTER sim={adjust=pan} ty=NAVIGATION_BAR_PANEL fmt=TRANSLUCENT
+      fl=NOT_FOCUSABLE NOT_TOUCHABLE LAYOUT_IN_SCREEN HARDWARE_ACCELERATED
+      pfl=SHOW_FOR_ALL_USERS EXCLUDE_FROM_SCREEN_MAGNIFICATION FIT_INSETS_CONTROLLED TRUSTED_OVERLAY
+      bhv=DEFAULT
+      frameRateBoostOnTouch=true
+      dvrrWindowFrameRateHint=true}
+    Requested w=289 h=737 mLayoutSeq=163
+    mHasSurface=false isReadyForDisplay()=false mWindowRemovalAllowed=false
+    WindowStateAnimator{2a9d13b DisplayBackGestureHandler 0}:
+    isOnScreen=false
+    isVisible=false
+    keepClearAreas: restricted=[], unrestricted=[]
+    mPrepareSyncSeqId=0
+    mBufferSeqId=0
+  Window #3 Window{f33107d u0 Taskbar}:
+    mDisplayId=0 mSession=Session{236973f 2841:u0a10304} mClient=android.os.BinderProxy@b5ea141
+    mOwnerUid=10304 showForAllUsers=true package=com.android.launcher3 appop=NONE
+    mAttrs={(0,0)(fillx66) gr=BOTTOM CENTER_VERTICAL sim={adjust=nothing} layoutInDisplayCutoutMode=always ty=NAVIGATION_BAR fmt=TRANSLUCENT receive insets ignoring z-order
+      fl=NOT_FOCUSABLE FLAG_SLIPPERY
+      pfl=NO_MOVE_ANIMATION
+      bhv=DEFAULT
+      providedInsets:
+        InsetsFrameProvider: {id=#bad70001, index=0, type=navigationBars, source=FRAME, flags=[SUPPRESS_SCRIM], insetsSize=Insets{left=0, top=0, right=0, bottom=66}}
+        InsetsFrameProvider: {id=#bad70006, index=0, type=tappableElement, source=FRAME, flags=[], insetsSize=Insets{left=0, top=0, right=0, bottom=0}, insetsSizeOverrides=[TypedInsetsSize: {windowType=VOICE_INTERACTION, insetsSize=Insets{left=0, top=0, right=0, bottom=0}}]}
+        InsetsFrameProvider: {id=#bad70005, index=0, type=mandatorySystemGestures, source=FRAME, flags=[], insetsSize=Insets{left=0, top=0, right=0, bottom=88}}
+        InsetsFrameProvider: {id=#bad70004, index=0, type=systemGestures, source=DISPLAY, flags=[], insetsSize=Insets{left=82, top=0, right=0, bottom=0}}
+        InsetsFrameProvider: {id=#bad70024, index=1, type=systemGestures, source=DISPLAY, flags=[], insetsSize=Insets{left=0, top=0, right=82, bottom=0}}
+      frameRateBoostOnTouch=true
+      dvrrWindowFrameRateHint=true
+      paramsForRotation:
+        ROTATION_0={(0,0)(fillx66) gr=BOTTOM CENTER_VERTICAL sim={adjust=nothing} layoutInDisplayCutoutMode=always ty=NAVIGATION_BAR fmt=TRANSLUCENT receive insets ignoring z-order
+          fl=NOT_FOCUSABLE FLAG_SLIPPERY
+          pfl=NO_MOVE_ANIMATION
+          bhv=DEFAULT
+          providedInsets:
+            InsetsFrameProvider: {id=#22b0001, index=0, type=navigationBars, source=FRAME, flags=[SUPPRESS_SCRIM|ANIMATE_RESIZING], insetsSize=Insets{left=0, top=0, right=0, bottom=66}}
+            InsetsFrameProvider: {id=#22b0006, index=0, type=tappableElement, source=FRAME, flags=[], insetsSize=Insets{left=0, top=0, right=0, bottom=0}, insetsSizeOverrides=[TypedInsetsSize: {windowType=VOICE_INTERACTION, insetsSize=Insets{left=0, top=0, right=0, bottom=0}}]}
+            InsetsFrameProvider: {id=#22b0005, index=0, type=mandatorySystemGestures, source=FRAME, flags=[], insetsSize=Insets{left=0, top=0, right=0, bottom=88}}
+            InsetsFrameProvider: {id=#22b0004, index=0, type=systemGestures, source=DISPLAY, flags=[], insetsSize=Insets{left=82, top=0, right=0, bottom=0}}
+            InsetsFrameProvider: {id=#22b0024, index=1, type=systemGestures, source=DISPLAY, flags=[], insetsSize=Insets{left=0, top=0, right=82, bottom=0}}
+          frameRateBoostOnTouch=true
+          dvrrWindowFrameRateHint=true}
+        ROTATION_90={(0,0)(fillx66) gr=BOTTOM CENTER_VERTICAL sim={adjust=nothing} layoutInDisplayCutoutMode=always ty=NAVIGATION_BAR fmt=TRANSLUCENT receive insets ignoring z-order
+          fl=NOT_FOCUSABLE FLAG_SLIPPERY
+          pfl=NO_MOVE_ANIMATION
+          bhv=DEFAULT
+          providedInsets:
+            InsetsFrameProvider: {id=#22b0001, index=0, type=navigationBars, source=FRAME, flags=[SUPPRESS_SCRIM|ANIMATE_RESIZING], insetsSize=Insets{left=0, top=0, right=0, bottom=66}}
+            InsetsFrameProvider: {id=#22b0006, index=0, type=tappableElement, source=FRAME, flags=[], insetsSize=Insets{left=0, top=0, right=0, bottom=0}, insetsSizeOverrides=[TypedInsetsSize: {windowType=VOICE_INTERACTION, insetsSize=Insets{left=0, top=0, right=0, bottom=0}}]}
+            InsetsFrameProvider: {id=#22b0005, index=0, type=mandatorySystemGestures, source=FRAME, flags=[], insetsSize=Insets{left=0, top=0, right=0, bottom=88}}
+            InsetsFrameProvider: {id=#22b0004, index=0, type=systemGestures, source=DISPLAY, flags=[], insetsSize=Insets{left=82, top=0, right=0, bottom=0}}
+            InsetsFrameProvider: {id=#22b0024, index=1, type=systemGestures, source=DISPLAY, flags=[], insetsSize=Insets{left=0, top=0, right=82, bottom=0}}
+          frameRateBoostOnTouch=true
+          dvrrWindowFrameRateHint=true}
+        ROTATION_180={(0,0)(fillx66) gr=BOTTOM CENTER_VERTICAL sim={adjust=nothing} layoutInDisplayCutoutMode=always ty=NAVIGATION_BAR fmt=TRANSLUCENT receive insets ignoring z-order
+          fl=NOT_FOCUSABLE FLAG_SLIPPERY
+          pfl=NO_MOVE_ANIMATION
+          bhv=DEFAULT
+          providedInsets:
+            InsetsFrameProvider: {id=#22b0001, index=0, type=navigationBars, source=FRAME, flags=[SUPPRESS_SCRIM|ANIMATE_RESIZING], insetsSize=Insets{left=0, top=0, right=0, bottom=72}}
+            InsetsFrameProvider: {id=#22b0006, index=0, type=tappableElement, source=FRAME, flags=[], insetsSize=Insets{left=0, top=0, right=0, bottom=0}, insetsSizeOverrides=[TypedInsetsSize: {windowType=VOICE_INTERACTION, insetsSize=Insets{left=0, top=0, right=0, bottom=0}}]}
+            InsetsFrameProvider: {id=#22b0005, index=0, type=mandatorySystemGestures, source=FRAME, flags=[], insetsSize=Insets{left=0, top=0, right=0, bottom=88}}
+            InsetsFrameProvider: {id=#22b0004, index=0, type=systemGestures, source=DISPLAY, flags=[], insetsSize=Insets{left=82, top=0, right=0, bottom=0}}
+            InsetsFrameProvider: {id=#22b0024, index=1, type=systemGestures, source=DISPLAY, flags=[], insetsSize=Insets{left=0, top=0, right=82, bottom=0}}
+          frameRateBoostOnTouch=true
+          dvrrWindowFrameRateHint=true}
+        ROTATION_270={(0,0)(fillx66) gr=BOTTOM CENTER_VERTICAL sim={adjust=nothing} layoutInDisplayCutoutMode=always ty=NAVIGATION_BAR fmt=TRANSLUCENT receive insets ignoring z-order
+          fl=NOT_FOCUSABLE FLAG_SLIPPERY
+          pfl=NO_MOVE_ANIMATION
+          bhv=DEFAULT
+          providedInsets:
+            InsetsFrameProvider: {id=#22b0001, index=0, type=navigationBars, source=FRAME, flags=[SUPPRESS_SCRIM|ANIMATE_RESIZING], insetsSize=Insets{left=0, top=0, right=0, bottom=66}}
+            InsetsFrameProvider: {id=#22b0006, index=0, type=tappableElement, source=FRAME, flags=[], insetsSize=Insets{left=0, top=0, right=0, bottom=0}, insetsSizeOverrides=[TypedInsetsSize: {windowType=VOICE_INTERACTION, insetsSize=Insets{left=0, top=0, right=0, bottom=0}}]}
+            InsetsFrameProvider: {id=#22b0005, index=0, type=mandatorySystemGestures, source=FRAME, flags=[], insetsSize=Insets{left=0, top=0, right=0, bottom=88}}
+            InsetsFrameProvider: {id=#22b0004, index=0, type=systemGestures, source=DISPLAY, flags=[], insetsSize=Insets{left=82, top=0, right=0, bottom=0}}
+            InsetsFrameProvider: {id=#22b0024, index=1, type=systemGestures, source=DISPLAY, flags=[], insetsSize=Insets{left=0, top=0, right=82, bottom=0}}
+          frameRateBoostOnTouch=true
+          dvrrWindowFrameRateHint=true}}
+    Requested w=1080 h=66 mLayoutSeq=497
+    mHasSurface=true isReadyForDisplay()=true mWindowRemovalAllowed=false
+    ContainerAnimator:
+      mLeash=Surface(name=Surface(name=f33107d Taskbar#66)/@0x5a08d68 - animation-leash of insets_animation#435)/@0xca7a077 mAnimationType=insets_animation
+      Animation: com.android.server.wm.InsetsSourceProvider$ControlAdapter@94dc4e4
+        ControlAdapter mCapturedLeash=Surface(name=Surface(name=f33107d Taskbar#66)/@0x5a08d68 - animation-leash of insets_animation#435)/@0xca7a077
+    WindowStateAnimator{a2b5bca Taskbar}:
+      Surface: shown=true    isOnScreen=true
+    isVisible=true
+    keepClearAreas: restricted=[], unrestricted=[]
+    mPrepareSyncSeqId=0
+    mBufferSeqId=0
+  Window #4 Window{c00bb2f u0 NotificationShade}:
+    mDisplayId=0 mSession=Session{168b048 2360:u0a10316} mClient=android.os.BinderProxy@b8ca50e
+    mOwnerUid=10316 showForAllUsers=true package=com.android.systemui appop=NONE
+    mAttrs={(0,0)(fillxfill) gr=TOP CENTER_VERTICAL sim={adjust=pan} layoutInDisplayCutoutMode=always ty=NOTIFICATION_SHADE fmt=TRANSLUCENT
+      fl=NOT_FOCUSABLE TOUCHABLE_WHEN_WAKING WATCH_OUTSIDE_TOUCH HARDWARE_ACCELERATED DRAWS_SYSTEM_BAR_BACKGROUNDS
+      pfl=OPTIMIZE_MEASURE COLOR_SPACE_AGNOSTIC FIT_INSETS_CONTROLLED
+      bhv=SHOW_TRANSIENT_BARS_BY_SWIPE
+      frameRateBoostOnTouch=true
+      dvrrWindowFrameRateHint=true}
+    Requested w=1080 h=2340 mLayoutSeq=495
+    mHasSurface=false isReadyForDisplay()=false mWindowRemovalAllowed=false
+    WindowStateAnimator{896f96c NotificationShade}:
+    mWallpaperZoomOut=0.0
+    isOnScreen=false
+    isVisible=false
+    keepClearAreas: restricted=[], unrestricted=[]
+    mPrepareSyncSeqId=0
+    mBufferSeqId=0
+  Window #5 Window{1afb523 u0 StatusBar}:
+    mDisplayId=0 mSession=Session{168b048 2360:u0a10316} mClient=android.os.BinderProxy@d5382dd
+    mOwnerUid=10316 showForAllUsers=true package=com.android.systemui appop=NONE
+    mAttrs={(0,0)(fillx77) gr=TOP CENTER_VERTICAL sim={adjust=pan} layoutInDisplayCutoutMode=always ty=STATUS_BAR fmt=TRANSLUCENT
+      fl=NOT_FOCUSABLE HARDWARE_ACCELERATED DRAWS_SYSTEM_BAR_BACKGROUNDS
+      pfl=COLOR_SPACE_AGNOSTIC FIT_INSETS_CONTROLLED
+      bhv=DEFAULT
+      providedInsets:
+        InsetsFrameProvider: {id=#4d950000, index=0, type=statusBars, source=FRAME, flags=[], insetsSize=Insets{left=0, top=77, right=0, bottom=0}}
+        InsetsFrameProvider: {id=#4d950006, index=0, type=tappableElement, source=FRAME, flags=[], insetsSize=Insets{left=0, top=77, right=0, bottom=0}}
+        InsetsFrameProvider: {id=#4d950005, index=0, type=mandatorySystemGestures, source=FRAME, flags=[], mMinimalInsetsSizeInDisplayCutoutSafe=Insets{left=0, top=33, right=0, bottom=0}}
+      frameRateBoostOnTouch=true
+      dvrrWindowFrameRateHint=true
+      paramsForRotation:
+        ROTATION_0={(0,0)(fillx77) gr=TOP CENTER_VERTICAL layoutInDisplayCutoutMode=always ty=STATUS_BAR fmt=TRANSLUCENT
+          fl=NOT_FOCUSABLE DRAWS_SYSTEM_BAR_BACKGROUNDS
+          pfl=COLOR_SPACE_AGNOSTIC FIT_INSETS_CONTROLLED
+          bhv=DEFAULT
+          providedInsets:
+            InsetsFrameProvider: {id=#4d950000, index=0, type=statusBars, source=FRAME, flags=[], insetsSize=Insets{left=0, top=77, right=0, bottom=0}}
+            InsetsFrameProvider: {id=#4d950006, index=0, type=tappableElement, source=FRAME, flags=[], insetsSize=Insets{left=0, top=77, right=0, bottom=0}}
+            InsetsFrameProvider: {id=#4d950005, index=0, type=mandatorySystemGestures, source=FRAME, flags=[], insetsSize=Insets{left=0, top=77, right=0, bottom=0}, mMinimalInsetsSizeInDisplayCutoutSafe=Insets{left=0, top=33, right=0, bottom=0}}
+          frameRateBoostOnTouch=true
+          dvrrWindowFrameRateHint=true}
+        ROTATION_90={(0,0)(fillx77) gr=TOP CENTER_VERTICAL layoutInDisplayCutoutMode=always ty=STATUS_BAR fmt=TRANSLUCENT
+          fl=NOT_FOCUSABLE DRAWS_SYSTEM_BAR_BACKGROUNDS
+          pfl=COLOR_SPACE_AGNOSTIC FIT_INSETS_CONTROLLED
+          bhv=DEFAULT
+          providedInsets:
+            InsetsFrameProvider: {id=#4d950000, index=0, type=statusBars, source=FRAME, flags=[], insetsSize=Insets{left=0, top=77, right=0, bottom=0}}
+            InsetsFrameProvider: {id=#4d950006, index=0, type=tappableElement, source=FRAME, flags=[], insetsSize=Insets{left=0, top=77, right=0, bottom=0}}
+            InsetsFrameProvider: {id=#4d950005, index=0, type=mandatorySystemGestures, source=FRAME, flags=[], insetsSize=Insets{left=0, top=77, right=0, bottom=0}, mMinimalInsetsSizeInDisplayCutoutSafe=Insets{left=0, top=33, right=0, bottom=0}}
+          frameRateBoostOnTouch=true
+          dvrrWindowFrameRateHint=true}
+        ROTATION_180={(0,0)(fillx77) gr=TOP CENTER_VERTICAL layoutInDisplayCutoutMode=always ty=STATUS_BAR fmt=TRANSLUCENT
+          fl=NOT_FOCUSABLE DRAWS_SYSTEM_BAR_BACKGROUNDS
+          pfl=COLOR_SPACE_AGNOSTIC FIT_INSETS_CONTROLLED
+          bhv=DEFAULT
+          providedInsets:
+            InsetsFrameProvider: {id=#4d950000, index=0, type=statusBars, source=FRAME, flags=[], insetsSize=Insets{left=0, top=77, right=0, bottom=0}}
+            InsetsFrameProvider: {id=#4d950006, index=0, type=tappableElement, source=FRAME, flags=[], insetsSize=Insets{left=0, top=77, right=0, bottom=0}}
+            InsetsFrameProvider: {id=#4d950005, index=0, type=mandatorySystemGestures, source=FRAME, flags=[], insetsSize=Insets{left=0, top=77, right=0, bottom=0}, mMinimalInsetsSizeInDisplayCutoutSafe=Insets{left=0, top=33, right=0, bottom=0}}
+          frameRateBoostOnTouch=true
+          dvrrWindowFrameRateHint=true}
+        ROTATION_270={(0,0)(fillx77) gr=TOP CENTER_VERTICAL layoutInDisplayCutoutMode=always ty=STATUS_BAR fmt=TRANSLUCENT
+          fl=NOT_FOCUSABLE DRAWS_SYSTEM_BAR_BACKGROUNDS
+          pfl=COLOR_SPACE_AGNOSTIC FIT_INSETS_CONTROLLED
+          bhv=DEFAULT
+          providedInsets:
+            InsetsFrameProvider: {id=#4d950000, index=0, type=statusBars, source=FRAME, flags=[], insetsSize=Insets{left=0, top=77, right=0, bottom=0}}
+            InsetsFrameProvider: {id=#4d950006, index=0, type=tappableElement, source=FRAME, flags=[], insetsSize=Insets{left=0, top=77, right=0, bottom=0}}
+            InsetsFrameProvider: {id=#4d950005, index=0, type=mandatorySystemGestures, source=FRAME, flags=[], insetsSize=Insets{left=0, top=77, right=0, bottom=0}, mMinimalInsetsSizeInDisplayCutoutSafe=Insets{left=0, top=33, right=0, bottom=0}}
+          frameRateBoostOnTouch=true
+          dvrrWindowFrameRateHint=true}}
+    Requested w=1080 h=77 mLayoutSeq=497
+    mHasSurface=true isReadyForDisplay()=true mWindowRemovalAllowed=false
+    ContainerAnimator:
+      mLeash=Surface(name=Surface(name=1afb523 StatusBar#73)/@0x6c5e88b - animation-leash of insets_animation#434)/@0x2e63276 mAnimationType=insets_animation
+      Animation: com.android.server.wm.InsetsSourceProvider$ControlAdapter@4727d4d
+        ControlAdapter mCapturedLeash=Surface(name=Surface(name=1afb523 StatusBar#73)/@0x6c5e88b - animation-leash of insets_animation#434)/@0x2e63276
+    WindowStateAnimator{e0a321f StatusBar}:
+      Surface: shown=true    isOnScreen=true
+    isVisible=true
+    keepClearAreas: restricted=[], unrestricted=[]
+    mPrepareSyncSeqId=0
+    mBufferSeqId=0
+  Window #6 Window{f9de770 u0 ShellDropTarget}:
+    mDisplayId=0 mSession=Session{168b048 2360:u0a10316} mClient=android.os.BinderProxy@a042c07
+    mOwnerUid=10316 showForAllUsers=true package=com.android.systemui appop=SYSTEM_ALERT_WINDOW
+    mAttrs={(0,0)(fillxfill) sim={adjust=pan} layoutInDisplayCutoutMode=always ty=APPLICATION_OVERLAY fmt=TRANSLUCENT
+      fl=NOT_FOCUSABLE HARDWARE_ACCELERATED
+      pfl=SHOW_FOR_ALL_USERS NO_MOVE_ANIMATION FIT_INSETS_CONTROLLED INTERCEPT_GLOBAL_DRAG_AND_DROP
+      bhv=DEFAULT
+      frameRateBoostOnTouch=true
+      dvrrWindowFrameRateHint=true}
+    Requested w=1080 h=2340 mLayoutSeq=5
+    mHasSurface=false isReadyForDisplay()=false mWindowRemovalAllowed=false
+    WindowStateAnimator{ce6e1be ShellDropTarget}:
+      mShownAlpha=0.0 mAlpha=1.0 mLastAlpha=0.0
+    isOnScreen=false
+    isVisible=false
+    keepClearAreas: restricted=[], unrestricted=[]
+    mPrepareSyncSeqId=0
+    mBufferSeqId=0
+  Window #7 Window{9c7f7b5 u0 InputMethod}:
+    mDisplayId=0 mSession=Session{fc86ad5 3528:u0a10281} mClient=android.os.BinderProxy@8c87ec
+    mOwnerUid=10281 showForAllUsers=false package=com.google.android.inputmethod.latin appop=NONE
+    mAttrs={(0,0)(wrapxwrap) gr=BOTTOM CENTER_VERTICAL sim={adjust=pan forwardNavigation} ty=INPUT_METHOD fmt=TRANSPARENT wanim=0x1030056 receive insets ignoring z-order
+      fl=NOT_FOCUSABLE LAYOUT_IN_SCREEN SPLIT_TOUCH HARDWARE_ACCELERATED DRAWS_SYSTEM_BAR_BACKGROUNDS
+      pfl=EDGE_TO_EDGE_ENFORCED FIT_INSETS_CONTROLLED
+      bhv=DEFAULT
+      fitTypes=statusBars navigationBars
+      fitSides=LEFT TOP RIGHT
+      frameRateBoostOnTouch=true
+      dvrrWindowFrameRateHint=true}
+    Requested w=428 h=132 mLayoutSeq=101
+    mIsImWindow=true mIsWallpaper=false mIsFloatingLayer=true
+    mHasSurface=false isReadyForDisplay()=false mWindowRemovalAllowed=false
+    ContainerAnimator:
+      mLeash=Surface(name=Surface(name=9c7f7b5 InputMethod#124)/@0x4cd5a31 - animation-leash of insets_animation#400)/@0x7332cb3 mAnimationType=insets_animation
+      Animation: com.android.server.wm.InsetsSourceProvider$ControlAdapter@9ea6ba5
+        ControlAdapter mCapturedLeash=Surface(name=Surface(name=9c7f7b5 InputMethod#124)/@0x4cd5a31 - animation-leash of insets_animation#400)/@0x7332cb3
+    WindowStateAnimator{b162079 InputMethod}:
+      mShownAlpha=0.0 mAlpha=1.0 mLastAlpha=0.0
+    isOnScreen=false
+    isVisible=false
+    keepClearAreas: restricted=[], unrestricted=[]
+    mPrepareSyncSeqId=0
+    mBufferSeqId=0
+  Window #8 Window{b43711a u0 com.android.settings/com.android.settings.Settings$UsbDetailsActivity}:
+    mDisplayId=0 taskId=25 mSession=Session{7279009 6025:1000} mClient=android.os.BinderProxy@eb023c5
+    mOwnerUid=1000 showForAllUsers=false package=com.android.settings appop=NONE
+    mAttrs={(0,0)(fillxfill) sim={adjust=resize} layoutInDisplayCutoutMode=always ty=BASE_APPLICATION wanim=0x1030302
+      fl=LAYOUT_IN_SCREEN LAYOUT_INSET_DECOR SPLIT_TOUCH HARDWARE_ACCELERATED DRAWS_SYSTEM_BAR_BACKGROUNDS
+      pfl=NO_MOVE_ANIMATION EDGE_TO_EDGE_ENFORCED FORCE_DRAW_STATUS_BAR_BACKGROUND HIDE_NON_SYSTEM_OVERLAY_WINDOWS FIT_INSETS_CONTROLLED
+      vsysui=LAYOUT_STABLE LAYOUT_FULLSCREEN LIGHT_STATUS_BAR LIGHT_NAVIGATION_BAR
+      apr=LIGHT_STATUS_BARS LIGHT_NAVIGATION_BARS
+      bhv=DEFAULT
+      fitSides=
+      frameRateBoostOnTouch=true
+      dvrrWindowFrameRateHint=true}
+    Requested w=1080 h=2340 mLayoutSeq=497
+    mHasSurface=true isReadyForDisplay()=true mWindowRemovalAllowed=false
+    WindowStateAnimator{1728940 com.android.settings/com.android.settings.Settings$UsbDetailsActivity}:
+      Surface: shown=true    isOnScreen=true
+    isVisible=true
+    keepClearAreas: restricted=[], unrestricted=[]
+    mPrepareSyncSeqId=0
+    mBufferSeqId=0
+  Window #9 Window{f24a15f u0 (1-1)-Window{ab34ea8 alpha=1.0 fl=}}:
+    mDisplayId=0 taskId=19 mSession=Session{35cd63a 3730:u0a10272} mClient=android.os.BinderProxy@5b485fe
+    mOwnerUid=10272 showForAllUsers=false package=com.android.launcher3 appop=NONE
+    mAttrs={(0,0)(fillxfill) gr=LEFT CENTER_HORIZONTAL sim={adjust=resize} layoutInDisplayCutoutMode=always ty=DRAWN_APPLICATION fmt=TRANSPARENT wanim=0x1030302 alpha=0.0
+      fl=NOT_FOCUSABLE NOT_TOUCHABLE LAYOUT_IN_SCREEN LAYOUT_INSET_DECOR WATCH_OUTSIDE_TOUCH SPLIT_TOUCH HARDWARE_ACCELERATED DRAWS_SYSTEM_BAR_BACKGROUNDS
+      pfl=NO_MOVE_ANIMATION OPTIMIZE_MEASURE EDGE_TO_EDGE_ENFORCED FORCE_DRAW_STATUS_BAR_BACKGROUND FIT_INSETS_CONTROLLED
+      vsysui=LIGHT_STATUS_BAR LIGHT_NAVIGATION_BAR
+      bhv=DEFAULT
+      fitSides=
+      frameRateBoostOnTouch=true
+      dvrrWindowFrameRateHint=true}
+    Requested w=1080 h=2340 mLayoutSeq=408
+    mHasSurface=false isReadyForDisplay()=false mWindowRemovalAllowed=false
+    WindowStateAnimator{1e58cc3 (1-1)-Window{ab34ea8 alpha=1.0 fl=}}:
+      mShownAlpha=0.0 mAlpha=0.0 mLastAlpha=0.0
+    isOnScreen=false
+    isVisible=false
+    keepClearAreas: restricted=[], unrestricted=[]
+    mPrepareSyncSeqId=0
+    mBufferSeqId=0
+  Window #10 Window{566bfb5 u0 com.android.launcher3/com.android.launcher3.CustomLauncher}:
+    mDisplayId=0 taskId=19 mSession=Session{236973f 2841:u0a10304} mClient=android.os.BinderProxy@fc96fec
+    mOwnerUid=10304 showForAllUsers=false package=com.android.launcher3 appop=NONE
+    mAttrs={(0,0)(fillxfill) sim={adjust=nothing} layoutInDisplayCutoutMode=always ty=BASE_APPLICATION fmt=TRANSPARENT wanim=0x1030302
+      fl=LAYOUT_IN_SCREEN LAYOUT_INSET_DECOR SHOW_WALLPAPER SPLIT_TOUCH HARDWARE_ACCELERATED DRAWS_SYSTEM_BAR_BACKGROUNDS
+      pfl=NO_MOVE_ANIMATION OPTIMIZE_MEASURE EDGE_TO_EDGE_ENFORCED FORCE_DRAW_STATUS_BAR_BACKGROUND FIT_INSETS_CONTROLLED
+      vsysui=LAYOUT_STABLE LAYOUT_HIDE_NAVIGATION LAYOUT_FULLSCREEN
+      bhv=DEFAULT
+      fitSides=
+      frameRateBoostOnTouch=true
+      dvrrWindowFrameRateHint=true}
+    Requested w=1080 h=2340 mLayoutSeq=408
+    mHasSurface=false isReadyForDisplay()=false mWindowRemovalAllowed=false
+    WindowStateAnimator{72a3072 com.android.launcher3/com.android.launcher3.CustomLauncher}:
+    mWallpaperX=0.0 mWallpaperY=0.5
+    mWallpaperXStep=0.33333334 mWallpaperYStep=1.0
+    mWallpaperZoomOut=1.0
+    isOnScreen=false
+    isVisible=false
+    keepClearAreas: restricted=[], unrestricted=[]
+    mPrepareSyncSeqId=0
+    mBufferSeqId=0
+  Window #11 Window{465f8a7 u0 com.android.systemui.wallpapers.ImageWallpaper}:
+    mDisplayId=0 mSession=Session{168b048 2360:u0a10316} mClient=android.os.BinderProxy@6a30d66
+    mOwnerUid=10316 showForAllUsers=true package=com.android.systemui appop=NONE
+    mAttrs={(0,0)(1082x2340) gr=TOP START CENTER layoutInDisplayCutoutMode=always ty=WALLPAPER fmt=RGBX_8888 wanim=0x103031e
+      fl=NOT_FOCUSABLE NOT_TOUCHABLE LAYOUT_IN_SCREEN LAYOUT_NO_LIMITS SCALED LAYOUT_INSET_DECOR
+      pfl=WANTS_OFFSET_NOTIFICATIONS SHOW_FOR_ALL_USERS
+      bhv=DEFAULT
+      frameRateBoostOnTouch=true
+      dvrrWindowFrameRateHint=true}
+    Requested w=853 h=1844 mLayoutSeq=495
+    mIsImWindow=false mIsWallpaper=true mIsFloatingLayer=true
+    mHasSurface=true isReadyForDisplay()=false mWindowRemovalAllowed=false
+    WindowStateAnimator{8f7697d com.android.systemui.wallpapers.ImageWallpaper}:
+      Surface: shown=false    mHScale=1.2684642 mVScale=1.2689805
+    mWallpaperX=0.0 mWallpaperY=0.5
+    mWallpaperXStep=0.33333334 mWallpaperYStep=1.0
+    mWallpaperZoomOut=1.0
+    isOnScreen=false
+    isVisible=false
+    keepClearAreas: restricted=[], unrestricted=[]
+    mPrepareSyncSeqId=0
+    mBufferSeqId=0
+
+  Hiding System Alert Windows:
+  #0 Window{b43711a u0 com.android.settings/com.android.settings.Settings$UsbDetailsActivity}
+
+  mGlobalConfiguration={1.0 646mcc1mnc [fr_MG] ldltr sw393dp w393dp h851dp 440dpi nrml long compactNeeded hdr widecg port finger -keyb/v/h -nav/h winConfig={ mBounds=Rect(0, 0 - 1080, 2340) mAppBounds=Rect(0, 0 - 1080, 2340) mMaxBounds=Rect(0, 0 - 1080, 2340) mDisplayRotation=ROTATION_0 mWindowingMode=fullscreen mActivityType=undefined mAlwaysOnTop=undefined mRotation=ROTATION_0} as.2 s.50 fontWeightAdjustment=0}
+  mHasPermanentDpad=false
+  mTopFocusedDisplayId=0
+  Minimum task size of display#0 220
+  mBlurEnabled=false
+  mDisableSecureWindows=false
+  mIgnoreSecureWindows=false
+ mHighResSnapshotScale=0.6
+ mSnapshotEnabled=true
+ SnapshotCache Task
+ mHighResSnapshotScale=0.6
+ mSnapshotEnabled=true
+ SnapshotCache Activity
+   UserSavedFile userId=0
+WINDOW MANAGER TRACE (dumpsys window trace)
+Status: Disabled
+Sessions logging 'on frame': 0
+Sessions logging 'on transaction': 0
+
+Deprecated legacy command. Use Perfetto commands instead.
+WINDOW MANAGER HIGH REFRESH RATE BLACKLIST (dumpsys window refresh)
+High Refresh Rate Denylist
+  Packages:
+INSTALLED PACKAGES HAVING APP-SPECIFIC CONFIGURATIONS
+Current user ID : 0
+WINDOW MANAGER CONSTANTS (dumpsys window constants):
+  system_gesture_exclusion_log_debounce_millis=1500
+  system_gesture_exclusion_limit_dp=200
+  system_gestures_excluded_by_pre_q_sticky_immersive=false
+  ignore_activity_orientation_request_screens=none
+
+SystemPerformanceHinter:
+  Active sessions (0):
+TrustedPresentationListenerController:
+  Active unique listeners (0):
+SensitiveContentPackages:
+  Packages that should block screen capture (0):
+ScreenRecordingCallbackController:
+  Registered callbacks:
+  Last invoked states:
+===5 STORAGE=== 
+===6 DF=== 
+error: no devices/emulators found
+===7 PS=== 
+error: no devices/emulators found
+===8 SERVICES=== 
+error: no devices/emulators found
+===9 PKG MTP=== 
+error: no devices/emulators found
+===10 PKG MEDIA=== 
+error: no devices/emulators found
+===11 GADGET=== 
+error: no devices/emulators found
+===12 GADGET STRINGS=== 
+error: no devices/emulators found
+===13 VENDOR INIT=== 
+error: no devices/emulators found
+===14 DMESG=== 
+error: no devices/emulators found
+===15 LOGCAT=== 
+error: no devices/emulators found
